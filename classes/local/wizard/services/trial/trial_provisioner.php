@@ -18,6 +18,7 @@ declare(strict_types=1);
 
 namespace bookingextension_agent\local\wizard\services\trial;
 
+use bookingextension_agent\local\wizard\wb_action_names;
 use cache;
 use core\http_client;
 use GuzzleHttp\Psr7\Request;
@@ -52,6 +53,9 @@ class trial_provisioner {
 
     /** @var string Role-aware compact alias for the selector (planner_decide). */
     private const MODEL_CHAT_MINI = 'wunderbyte-privat-mini';
+
+    /** @var string Alias of the content model (provider action generate_content) on the Wunderbyte gateway. */
+    private const MODEL_CONTENT = 'wunderbyte-privat-content';
 
     /**
      * @var string Role-less alias for a trial on the core OpenAI provider: no request role reaches the gateway there, so
@@ -367,7 +371,7 @@ class trial_provisioner {
                     'temperature' => 0.3,
                 ],
             ],
-        ];
+        ] + $this->build_optional_actions($chat, $iswbendpoint ? self::MODEL_CONTENT : $model, $model);
     }
 
     /**
@@ -630,7 +634,65 @@ class trial_provisioner {
                     'temperature' => 0.3,
                 ],
             ],
-        ] + $generatetext;
+        ] + $generatetext + $this->build_optional_actions($chat, self::MODEL_CONTENT, self::MODEL_CHAT);
+    }
+
+    /**
+     * The entries of the two optional actions of the Wunderbyte provider: content creation and questions about images.
+     *
+     * Both came to the provider after this class was written (generate_content with 2026101900, inspect_image with
+     * 2026111800), so a site set up from a trial or a purchased key had no entry for them and the agent's content
+     * model and image reading could not be switched on there. An entry is written only when the installed provider
+     * has the action, so the configuration fits every provider version.
+     *
+     * The entries alone change nothing: the agent calls the actions only while its own settings are on
+     * (contentmodel_enabled; imageinput_enabled and imagesearch_enabled), and a content call that fails falls back
+     * to generate_text (llm_call_service::invoke_for_context).
+     *
+     * @param string $chat Chat completions endpoint.
+     * @param string $contentmodel Model of generate_content.
+     * @param string $imagemodel Model of inspect_image; it has to accept image input.
+     * @return array
+     */
+    private function build_optional_actions(string $chat, string $contentmodel, string $imagemodel): array {
+        $actions = [];
+        if ($this->provider_has_action(wb_action_names::GENERATE_CONTENT)) {
+            $actions[wb_action_names::GENERATE_CONTENT] = [
+                'enabled' => true,
+                'modelsettings' => [],
+                'settings' => [
+                    'endpoint' => $chat,
+                    'model' => $contentmodel,
+                    'systeminstruction' => '',
+                    // As generate_text, which writes the content while the content model is off or fails.
+                    'temperature' => 0.3,
+                ],
+            ];
+        }
+        if ($this->provider_has_action(wb_action_names::INSPECT_IMAGE)) {
+            $actions[wb_action_names::INSPECT_IMAGE] = [
+                'enabled' => true,
+                'modelsettings' => [],
+                'settings' => [
+                    'endpoint' => $chat,
+                    'model' => $imagemodel,
+                    'systeminstruction' => '',
+                    // A check of what an image shows, no free text: greedy, as the planner.
+                    'temperature' => 0.0,
+                ],
+            ];
+        }
+        return $actions;
+    }
+
+    /**
+     * Whether the installed Wunderbyte provider has an action.
+     *
+     * @param string $actionclass Action class name.
+     * @return bool
+     */
+    protected function provider_has_action(string $actionclass): bool {
+        return class_exists($actionclass);
     }
 
     /**
