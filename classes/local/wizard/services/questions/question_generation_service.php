@@ -40,6 +40,15 @@ class question_generation_service {
     /** @var conversation_store */
     private conversation_store $store;
 
+    /** @var bool Whether the one repair round for questions without an answer block has been asked for. */
+    private bool $repairasked = false;
+
+    /** @var string The well-formed questions of the reply that was sent back for repair; '' when none is kept. */
+    private string $keptgift = '';
+
+    /** @var bool Whether the kept reply came from the fallback model. */
+    private bool $keptfallback = false;
+
     /**
      * Constructor.
      *
@@ -51,6 +60,10 @@ class question_generation_service {
 
     /**
      * Generate a GIFT document from the source text.
+     *
+     * Called in a loop by the skills, on one instance: a reply that is short because questions lack their answer
+     * block is sent back once (the caller passes the error on as feedback), and its well-formed questions stand
+     * when the next reply brings no more (#2893).
      *
      * @param int    $threadid   Thread id (for debug logging; 0 when unknown).
      * @param int    $contextid  Context id the LLM call runs against.
@@ -83,6 +96,9 @@ class question_generation_service {
         $fallback = !empty($call['fallback']);
 
         if (empty($call['success'])) {
+            if ($this->keptgift !== '') {
+                return $this->kept_reply();
+            }
             return [
                 'success' => false,
                 'gift' => '',
@@ -97,6 +113,33 @@ class question_generation_service {
             $raw = (string)($privacy->deanonymize_command_input($threadid, ['text' => $raw])['text'] ?? $raw);
         }
         $gift = self::extract_gift($raw);
+        $found = count(self::question_blocks($gift));
+        $expected = self::requested_count($params);
+
+        // A question the model wrote without braces around its answers is no question (#2493) and would be left out
+        // without a word. A reply that is short for that reason is sent back once, with the syntax as feedback
+        // (#2893). Its well-formed questions are kept: when the repair round brings no more of them, they stand, so
+        // the result is never smaller than without the repair round. A reply with the requested number passes as
+        // before, whatever else it holds, and so do fewer well-formed questions with nothing lost (thread 587).
+        $unanswered = count(self::unanswered_blocks(self::strip_fence($raw)));
+        if (!$this->repairasked && $found < $expected && $unanswered > 0) {
+            $this->repairasked = true;
+            $this->keptgift = $gift;
+            $this->keptfallback = $fallback;
+            return [
+                'success' => false,
+                'gift' => '',
+                'error' => self::answer_block_error($unanswered, $expected),
+                'fallback' => $fallback,
+            ];
+        }
+        if ($this->keptgift !== '') {
+            if ($found === 0 || $found > $expected || $found < count(self::question_blocks($this->keptgift))) {
+                return $this->kept_reply();
+            }
+            $this->keptgift = '';
+        }
+
         if ($gift === '') {
             return [
                 'success' => false,
@@ -114,6 +157,31 @@ class question_generation_service {
             'error' => $counterror,
             'fallback' => $fallback,
         ];
+    }
+
+    /**
+     * The well-formed questions kept from the reply that was sent back for repair, handed out once.
+     *
+     * @return array{success:bool,gift:string,error:string,fallback:bool}
+     */
+    private function kept_reply(): array {
+        $gift = $this->keptgift;
+        $this->keptgift = '';
+        return ['success' => true, 'gift' => $gift, 'error' => '', 'fallback' => $this->keptfallback];
+    }
+
+    /**
+     * Feedback for a reply that is short because questions carry no answer block.
+     *
+     * @param int $unanswered Questions without an answer block in the reply.
+     * @param int $expected   Questions the prompt asked for.
+     * @return string
+     */
+    public static function answer_block_error(int $unanswered, int $expected): string {
+        return $unanswered . ' of your questions carry no complete answer block and cannot be imported. In GIFT the '
+            . 'answers of every question, of every type, stand inside one pair of braces, opened with { and closed '
+            . 'with }, right after the question text, with no blank line before or inside the braces. Return all '
+            . $expected . ' questions again as GIFT only.';
     }
 
     /**
@@ -157,7 +225,32 @@ class question_generation_service {
      * @return string[]
      */
     public static function question_blocks(string $gift): array {
-        $blocks = [];
+        return self::split_blocks($gift)['questions'];
+    }
+
+    /**
+     * The blocks that open with a ::name:: and carry no answer block in braces (deterministic, GIFT syntax only).
+     *
+     * These are questions written in a form that cannot be imported: the answers stand on plain lines, the answer
+     * block is opened and never closed, or a blank line parts it from the question. They are never imported (see
+     * question_blocks()).
+     *
+     * @param string $gift
+     * @return string[]
+     */
+    public static function unanswered_blocks(string $gift): array {
+        return self::split_blocks($gift)['unanswered'];
+    }
+
+    /**
+     * Split a reply into its paragraphs that open with a ::name::, with and without an answer block.
+     *
+     * @param string $gift
+     * @return array{questions: string[], unanswered: string[]}
+     */
+    private static function split_blocks(string $gift): array {
+        $questions = [];
+        $unanswered = [];
         foreach (preg_split('/\R\s*\R/', trim($gift)) as $paragraph) {
             $lines = preg_split('/\R/', trim((string)$paragraph));
             $start = null;
@@ -172,10 +265,12 @@ class question_generation_service {
             }
             $block = trim(implode("\n", array_slice($lines, $start)));
             if (strpos($block, '{') !== false && strpos($block, '}') !== false) {
-                $blocks[] = $block;
+                $questions[] = $block;
+            } else {
+                $unanswered[] = $block;
             }
         }
-        return $blocks;
+        return ['questions' => $questions, 'unanswered' => $unanswered];
     }
 
     /**
@@ -206,9 +301,14 @@ class question_generation_service {
             '- Give every question a unique ::name:: prefix. Unless the user explicitly asked for a different '
                 . 'naming scheme, derive the name from the question itself: a short, meaningful summary of the '
                 . 'question text (its key concept or first few words), never a generic label like "Q1" or "Question 7".',
-            '- multichoice: exactly one correct answer with "=", the others as distractors with "~".',
+            '- Every question, of every type, carries its answers inside one pair of braces, opened with { and '
+                . 'closed with }, right after the question text, with no blank line before or inside the braces. '
+                . 'A question without a complete pair of braces is lost.',
+            '- multichoice: exactly one correct answer with "=", the others as distractors with "~", in the form '
+                . '::name:: question text {=correct answer ~distractor ~distractor}',
             '- truefalse: end with {TRUE} or {FALSE}.',
-            '- shortanswer: one or more accepted answers, each prefixed with "=".',
+            '- shortanswer: one or more accepted answers, each prefixed with "=", in the form '
+                . '::name:: question text {=accepted answer =another accepted answer}',
             '- Separate questions with a blank line.',
         ];
 
@@ -234,15 +334,26 @@ class question_generation_service {
      * @return string
      */
     public static function extract_gift(string $raw): string {
-        $raw = trim($raw);
+        $raw = self::strip_fence($raw);
         if ($raw === '') {
             return '';
         }
+        return implode("\n\n", self::question_blocks($raw));
+    }
+
+    /**
+     * The content of the first fenced code block of a reply, or the trimmed reply when it has none.
+     *
+     * @param string $raw
+     * @return string
+     */
+    private static function strip_fence(string $raw): string {
+        $raw = trim($raw);
         // Prefer the first fenced code block (a gift-labelled or unlabelled triple-backtick block), if any.
         // phpcs:ignore moodle.Strings.ForbiddenStrings.Found -- Literal backticks in a Markdown code-fence regex, not shell execution.
         if (preg_match('/```[a-zA-Z0-9_-]*\s*\n(.*?)```/s', $raw, $m)) {
-            $raw = trim($m[1]);
+            return trim($m[1]);
         }
-        return implode("\n\n", self::question_blocks($raw));
+        return $raw;
     }
 }
