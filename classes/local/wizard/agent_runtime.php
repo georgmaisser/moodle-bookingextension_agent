@@ -1133,7 +1133,7 @@ class agent_runtime {
      * @return array
      */
     private function build_budget_exceeded_result(int $threadid, array $result, agent_state $state, int $limit): array {
-        $lang = $this->resolve_output_language($result);
+        $lang = $this->resolve_output_language($result, $threadid);
         $message = localized_string_service::get('ai_agent_loop_continue_question', 'bookingextension_agent', (object)[
             'steps' => $limit,
         ], $lang);
@@ -1241,7 +1241,7 @@ class agent_runtime {
             $result['runid'] = 0;
         }
 
-        $result['lang'] = $this->resolve_output_language($result);
+        $result['lang'] = $this->resolve_output_language($result, $threadid);
 
         return $result;
     }
@@ -1281,7 +1281,7 @@ class agent_runtime {
      * @return string
      */
     private function build_contract_fallback_message(string $responsetype, int $threadid): string {
-        $lang = $this->resolve_output_language(['response_type' => $responsetype]);
+        $lang = $this->resolve_output_language(['response_type' => $responsetype], $threadid);
 
         if ($responsetype === 'confirmation_request') {
             $message = localized_string_service::get('ai_confirm_needed', 'bookingextension_agent', null, $lang);
@@ -1483,7 +1483,7 @@ class agent_runtime {
             $result = $this->reject_identical_repeat($result, $state);
         }
 
-        $outputlang = $this->resolve_output_language($result);
+        $outputlang = $this->resolve_output_language($result, $threadid);
 
         $rawresponsetype = trim((string)($result['response_type'] ?? ''));
         $result['response_type'] = $triggerregistry->normalize_response_type($rawresponsetype);
@@ -1644,12 +1644,26 @@ class agent_runtime {
     }
 
     /**
-     * Resolve output language.
+     * Resolve the output language of a step: the language of cards, of fixed texts and of what skills are told.
+     *
+     * It is the conversation's language where one is known - the selector's judgement of the user's message, kept
+     * while the user answers something waiting, the same the synchronizer's reply uses. The lang of the step that
+     * builds the parameters is no judgement of the user's message and its contract defines none (#2546): it counts,
+     * and the language of the interface after it, only while the conversation has no language
+     * (Wunderbyte-GmbH/Wunderbyte-GmbH#2616: German conversations got cards with an English note line and commands
+     * with outputlang en).
      *
      * @param array $result
+     * @param int $threadid 0 where no thread is known.
      * @return string
      */
-    private function resolve_output_language(array $result): string {
+    private function resolve_output_language(array $result, int $threadid = 0): string {
+        if ($threadid > 0) {
+            $conversation = $this->languagepolicy->resolve_reply_language($this->store, $threadid, $result);
+            if ($conversation !== '') {
+                return $conversation;
+            }
+        }
         return $this->languagepolicy->resolve_output_language($result);
     }
 }
