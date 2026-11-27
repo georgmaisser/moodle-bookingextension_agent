@@ -31,11 +31,15 @@ use context_course;
  * Only blocks with an answer block in braces are questions (#2493), so these were left out, and a reply with fewer
  * questions than requested passes (thread 587), so nobody asked the model again.
  *
- * Pinned here, by GIFT syntax only: the prompt shows the braces for every question type; a reply that is short and
- * holds questions without an answer block gets one repair round with that feedback; when the repair round brings no
- * more well-formed questions the first reply stands, so the result is never smaller than before. Unchanged: a reply
- * with the requested number passes whatever else it holds, and fewer well-formed questions with nothing lost pass
- * at once and are reported with their real count.
+ * Pinned here, by GIFT syntax only: a reply that is short and holds questions without an answer block gets one repair
+ * round with that feedback; when the repair round brings no more well-formed questions the first reply stands, so the
+ * result is never smaller than before. Unchanged: a reply with the requested number passes whatever else it holds,
+ * and fewer well-formed questions with nothing lost pass at once and are reported with their real count.
+ *
+ * The rules of the prompt stay as they were, and that is pinned too. Rules that showed the braces for every question
+ * type were measured on the content model (27.11.2026): they ended the replies without braces (0 of 90 against 15 of
+ * 90), but with the bare topic "Graz" as the source the reply held a single question of ten in 7 of 24 first attempts
+ * against 2 of 38. The repair round brings the lost questions back without that side effect.
  *
  * @package    bookingextension_agent
  * @category   test
@@ -167,20 +171,21 @@ final class question_generation_answer_block_test extends advanced_testcase {
     }
 
     /**
-     * The prompt shows the braces for every question type, not for true/false alone.
+     * The rule lines of the prompt for the question types are the measured ones (see the class comment): a change to
+     * them needs a measurement on documents and on bare topics before it is kept.
      */
-    public function test_the_prompt_shows_the_braces_for_every_type(): void {
+    public function test_the_rules_of_the_prompt_for_the_question_types_stay(): void {
         $prompt = question_generation_service::build_prompt('X', ['count' => 5]);
-        foreach (['multichoice', 'truefalse', 'shortanswer'] as $type) {
-            $rule = '';
-            foreach (explode("\n", $prompt) as $line) {
-                if (strpos($line, '- ' . $type . ':') === 0) {
-                    $rule = $line;
-                }
-            }
-            $this->assertNotSame('', $rule, 'a rule line for ' . $type);
-            $this->assertMatchesRegularExpression('/\{[^{}]+\}/', $rule, 'the rule for ' . $type . ' shows the braces');
-        }
+        $rules = array_values(array_filter(
+            explode("\n", $prompt),
+            static fn(string $line): bool => (bool)preg_match('/^- (multichoice|truefalse|shortanswer):/', $line)
+        ));
+        $this->assertSame([
+            '- multichoice: exactly one correct answer with "=", the others as distractors with "~".',
+            '- truefalse: end with {TRUE} or {FALSE}.',
+            '- shortanswer: one or more accepted answers, each prefixed with "=".',
+        ], $rules);
+        $this->assertStringNotContainsString('pair of braces', $prompt);
     }
 
     /**

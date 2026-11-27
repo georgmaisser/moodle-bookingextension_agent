@@ -301,14 +301,12 @@ class question_generation_service {
             '- Give every question a unique ::name:: prefix. Unless the user explicitly asked for a different '
                 . 'naming scheme, derive the name from the question itself: a short, meaningful summary of the '
                 . 'question text (its key concept or first few words), never a generic label like "Q1" or "Question 7".',
-            '- Every question, of every type, carries its answers inside one pair of braces, opened with { and '
-                . 'closed with }, right after the question text, with no blank line before or inside the braces. '
-                . 'A question without a complete pair of braces is lost.',
-            '- multichoice: exactly one correct answer with "=", the others as distractors with "~", in the form '
-                . '::name:: question text {=correct answer ~distractor ~distractor}',
+            // These three lines are measured (#2893): added rules that showed the braces for every type ended the
+            // replies without braces, and made a bare topic as the source return a single question far more often.
+            // Questions without braces are sent back once instead (generate_gift()).
+            '- multichoice: exactly one correct answer with "=", the others as distractors with "~".',
             '- truefalse: end with {TRUE} or {FALSE}.',
-            '- shortanswer: one or more accepted answers, each prefixed with "=", in the form '
-                . '::name:: question text {=accepted answer =another accepted answer}',
+            '- shortanswer: one or more accepted answers, each prefixed with "=".',
             '- Separate questions with a blank line.',
         ];
 
