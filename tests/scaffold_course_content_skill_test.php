@@ -17,7 +17,9 @@
 namespace bookingextension_agent;
 
 use advanced_testcase;
+use bookingextension_agent\local\wizard\conversation_store;
 use bookingextension_agent\local\wizard\course\skills\scaffold_course_content_skill;
+use bookingextension_agent\local\wizard\services\execution_observation_ledger;
 use bookingextension_agent\local\wizard\services\llm\llm_call_service;
 use context_course;
 
@@ -314,6 +316,439 @@ final class scaffold_course_content_skill_test extends advanced_testcase {
             scaffold_course_content_skill::class,
             $registry->get_skill('course.scaffold_course_content')
         );
+    }
+
+    /**
+     * Thread 12440 (Praxissuite K3-b, Wunderbyte-GmbH/Wunderbyte-GmbH#2888): the course holds only what this
+     * conversation created before. The skill offers the choice between replacing it and adding next to it, as
+     * two values for one field - not the plain "the course is not empty" of content that is someone else's.
+     */
+    public function test_content_of_this_conversation_gets_the_choice(): void {
+        $env = $this->setup_course();
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+
+        $dto = (new scaffold_course_content_skill())->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 3],
+            $env['contextid'],
+            $env['userid']
+        );
+
+        $this->assertNotSame('pass', $dto->to_array()['status']);
+        $this->assertSame(['SCAFFOLD_OWN_CONTENT_CHOICE_REQUIRED'], array_values((array)$dto->to_array()['issue_codes']));
+        $issue = (array)$dto->issues[0];
+        $this->assertSame('needs_clarification', $issue['severity']);
+        $this->assertSame('existingcontent', $issue['field']);
+        $this->assertSame(['replace', 'keep'], array_column((array)$issue['candidates'], 'id'));
+    }
+
+    /**
+     * One activity that this conversation did not create makes the content someone else's: the question stays
+     * the one it was, and a 'replace' in the input changes nothing about that.
+     */
+    public function test_content_of_someone_else_keeps_the_former_question(): void {
+        $env = $this->setup_course();
+        $pages = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, [$pages[0]]);
+
+        foreach ([[], ['existingcontent' => 'replace']] as $extra) {
+            $result = (new scaffold_course_content_skill())->preflight(
+                ['topic' => 'Wikinger', 'chapters' => 3] + $extra,
+                $env['contextid'],
+                $env['userid']
+            )->to_array();
+
+            $this->assertNotSame('pass', $result['status']);
+            $this->assertSame(
+                ['SCAFFOLD_COURSE_NOT_EMPTY_CONFIRM_REQUIRED'],
+                array_values((array)$result['issue_codes']),
+                json_encode($extra)
+            );
+        }
+    }
+
+    /**
+     * The choice 'keep' passes; the prepared command and the card say that the earlier content stays. The former
+     * override of the "not empty" question counts as 'keep' as well.
+     */
+    public function test_keep_passes_and_the_card_says_what_stays(): void {
+        $env = $this->setup_course();
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+        $skill = new scaffold_course_content_skill();
+
+        foreach ([['existingcontent' => 'keep'], ['override' => ['course_not_empty']]] as $extra) {
+            $dto = $skill->preflight(
+                ['topic' => 'Wikinger', 'chapters' => 3, 'outputlang' => 'en'] + $extra,
+                $env['contextid'],
+                $env['userid']
+            );
+
+            $this->assertSame('pass', $dto->to_array()['status'], json_encode($dto->issues));
+            $this->assertSame('keep', $dto->preparedinput['existingcontent']);
+            $ids = array_map('intval', (array)$dto->preparedinput['existingcmids']);
+            sort($ids);
+            $this->assertSame($own, $ids);
+
+            $rows = array_column((array)$skill->describe_proposed_action($dto->preparedinput)['rows'], 'value', 'label');
+            $this->assertArrayHasKey('Existing content', $rows);
+            $this->assertStringStartsWith('Stays: 2 activities', (string)$rows['Existing content']);
+        }
+    }
+
+    /**
+     * An empty course, or content of someone else that was confirmed, carries no statement on earlier content.
+     */
+    public function test_without_own_content_the_card_stays_as_it_was(): void {
+        $env = $this->setup_course();
+        $skill = new scaffold_course_content_skill();
+
+        $empty = $skill->preflight(['topic' => 'Wikinger', 'chapters' => 2], $env['contextid'], $env['userid']);
+        $this->assertSame('', $empty->preparedinput['existingcontent']);
+        $this->assertSame([], $empty->preparedinput['existingcmids']);
+        $labels = array_column((array)$skill->describe_proposed_action($empty->preparedinput)['rows'], 'label');
+        $this->assertNotContains('Existing content', $labels);
+
+        $this->create_pages($env['courseid'], 1);
+        $foreign = $skill->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 2, 'override' => ['course_not_empty']],
+            $env['contextid'],
+            $env['userid']
+        );
+        $this->assertSame('pass', $foreign->to_array()['status']);
+        $this->assertSame('', $foreign->preparedinput['existingcontent']);
+    }
+
+    /**
+     * A module type that is never shown on the course page is no course content: Moodle 5.0 adds a question bank
+     * module to a course when questions are imported, and a course counted as "not empty" for good after that.
+     */
+    public function test_a_module_that_is_never_displayed_is_no_course_content(): void {
+        if (!defined('FEATURE_CAN_DISPLAY') || plugin_supports('mod', 'qbank', FEATURE_CAN_DISPLAY, true) !== false) {
+            $this->markTestSkipped('This Moodle has no module type that is hidden from the course page.');
+        }
+        $env = $this->setup_course();
+        $this->getDataGenerator()->create_module('qbank', ['course' => $env['courseid']]);
+
+        $result = (new scaffold_course_content_skill())->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 2],
+            $env['contextid'],
+            $env['userid']
+        )->to_array();
+
+        $this->assertSame('pass', $result['status'], json_encode($result['issue_codes'] ?? []));
+    }
+
+    /**
+     * The choice 'replace' (thread 12440: four chapters stood, three were wanted): the earlier content of the
+     * conversation is removed, the new content is written, and what the conversation did not create stays.
+     */
+    public function test_replace_removes_the_earlier_content_of_the_conversation_only(): void {
+        $env = $this->setup_course();
+        // The recycle bin backs every module up before it is deleted, and the backup hook of any plugin of the site
+        // runs in that. It is not what this test is about.
+        set_config('coursebinenable', 0, 'tool_recyclebin');
+        $this->script_generation();
+        $skill = new scaffold_course_content_skill();
+
+        // First run, two chapters: welcome, two chapter pages, summary. The engine declares its result in the ledger.
+        $first = $skill->execute(
+            $skill->preflight(['topic' => 'Wikinger', 'chapters' => 2], $env['contextid'], $env['userid'])->preparedinput,
+            $env['contextid'],
+            $env['userid']
+        );
+        $this->assertSame('executed', $first['status'], (string)($first['detail'] ?? ''));
+        $firstids = $this->declared_ids($first, 'created');
+        $this->assertCount(4, $firstids);
+        $this->declare_created($env, $firstids);
+
+        // Second run in the same conversation: one chapter, replacing.
+        $dto = $skill->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 1, 'existingcontent' => 'replace', 'outputlang' => 'en'],
+            $env['contextid'],
+            $env['userid']
+        );
+        $this->assertSame('pass', $dto->to_array()['status'], json_encode($dto->issues));
+        $this->assertSame('replace', $dto->preparedinput['existingcontent']);
+        $rows = array_column((array)$skill->describe_proposed_action($dto->preparedinput)['rows'], 'value', 'label');
+        $this->assertStringStartsWith('Is removed first: 4 activities', (string)$rows['Existing content']);
+
+        // A page of someone else that appears between the confirmation and the run is not in the ledger: it stays,
+        // even when a prepared command names it.
+        $foreign = $this->create_pages($env['courseid'], 1)[0];
+        $prepared = $dto->preparedinput;
+        $prepared['existingcmids'][] = $foreign;
+
+        $second = $skill->execute($prepared, $env['contextid'], $env['userid']);
+
+        $this->assertSame('executed', $second['status'], (string)($second['detail'] ?? ''));
+        $this->assertSame($firstids, $this->declared_ids($second, 'deleted'), 'exactly the earlier content was removed');
+        $secondids = $this->declared_ids($second, 'created');
+        $this->assertCount(3, $secondids, 'welcome, one chapter, summary');
+        $incourse = [];
+        foreach (get_fast_modinfo(get_course($env['courseid']), $env['userid'])->get_cms() as $cm) {
+            if (empty($cm->deletioninprogress)) {
+                $incourse[] = (int)$cm->id;
+            }
+        }
+        sort($incourse);
+        $expected = array_merge($secondids, [$foreign]);
+        sort($expected);
+        $this->assertSame($expected, $incourse, 'the new content and the page of someone else, nothing of the first run');
+
+        // The section that held the former summary lies behind the new structure and is empty: no former title on it.
+        $sections = get_fast_modinfo(get_course($env['courseid']), $env['userid'])->get_section_info_all();
+        $this->assertSame('Zusammenfassung', (string)$sections[2]->name, 'the new closing section');
+        $this->assertSame('', (string)$sections[3]->name, 'the former closing section has its default name again');
+    }
+
+    /**
+     * A replace whose new outline fails removes nothing (outline first).
+     */
+    public function test_a_failed_outline_removes_nothing(): void {
+        $env = $this->setup_course();
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+        $skill = new scaffold_course_content_skill();
+        $dto = $skill->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 1, 'existingcontent' => 'replace'],
+            $env['contextid'],
+            $env['userid']
+        );
+        llm_call_service::set_test_responder(static function (): string {
+            return 'this is not json';
+        });
+
+        $result = $skill->execute($dto->preparedinput, $env['contextid'], $env['userid']);
+
+        $this->assertSame('error', $result['status']);
+        $incourse = array_map('intval', array_keys(get_fast_modinfo(get_course($env['courseid']), $env['userid'])->get_cms()));
+        sort($incourse);
+        $this->assertSame($own, $incourse);
+    }
+
+    /**
+     * Thread 13276 (Praxissuite K3-b on the real model, 30.11.2026): the first request asked for a final quiz with
+     * five questions, the correction named three chapters and nothing else, and the replaced course had no quiz.
+     * A replacing command takes over the structure of the run it replaces for what it leaves out; what it gives,
+     * an explicit false included, stays. Adding next to the earlier content takes nothing over.
+     */
+    public function test_a_replacing_command_takes_over_what_it_leaves_out(): void {
+        $env = $this->setup_course();
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+        $store = new conversation_store();
+        $threadid = (int)$store->get_active_thread($env['userid'], $env['contextid'])->id;
+        $store->set_thread_metadata_value($threadid, 'scaffold_structure_' . $env['courseid'], [
+            'chapters' => 4, 'practicequizzes' => false, 'finalquiz' => true, 'quizquestions' => 5,
+        ]);
+        $skill = new scaffold_course_content_skill();
+        $prepare = fn(array $input): array => $skill->preflight(
+            ['topic' => 'Seidenstraße'] + $input,
+            $env['contextid'],
+            $env['userid']
+        )->preparedinput;
+
+        $replace = $prepare(['chapters' => 3, 'existingcontent' => 'replace', 'outputlang' => 'en']);
+        $this->assertSame(3, $replace['chapters'], 'what the command gives stays');
+        $this->assertTrue($replace['finalquiz'], 'the final quiz of the replaced run comes along');
+        $this->assertSame(5, $replace['quizquestions']);
+        $rows = array_column((array)$skill->describe_proposed_action($replace)['rows'], 'value', 'label');
+        $this->assertSame('yes (graded)', $rows['Final quiz'], 'and the card shows it');
+
+        $onlyreplace = $prepare(['existingcontent' => 'replace']);
+        $this->assertSame(4, $onlyreplace['chapters'], 'no structure given at all: the one of the replaced run');
+        $this->assertTrue($onlyreplace['finalquiz']);
+
+        $noquiz = $prepare(['chapters' => 3, 'finalquiz' => false, 'existingcontent' => 'replace']);
+        $this->assertFalse($noquiz['finalquiz'], 'an explicit false is a value the command gives');
+
+        $keep = $prepare(['chapters' => 3, 'existingcontent' => 'keep']);
+        $this->assertFalse($keep['finalquiz'], 'adding next to the earlier content takes nothing over');
+    }
+
+    /**
+     * A run leaves its structure in the conversation's thread, for a later command that replaces it.
+     */
+    public function test_a_run_remembers_its_structure_in_the_thread(): void {
+        $env = $this->setup_course();
+        $store = new conversation_store();
+        $threadid = (int)$store->get_or_create_thread($env['userid'], $env['contextid'])->id;
+        $this->script_generation();
+        $skill = new scaffold_course_content_skill();
+
+        $result = $skill->execute(
+            $skill->preflight(['topic' => 'Wikinger', 'chapters' => 2], $env['contextid'], $env['userid'])->preparedinput,
+            $env['contextid'],
+            $env['userid']
+        );
+
+        $this->assertSame('executed', $result['status'], (string)($result['detail'] ?? ''));
+        $this->assertSame(
+            ['chapters' => 2, 'practicequizzes' => false, 'finalquiz' => false],
+            $store->get_thread_metadata_value($threadid, 'scaffold_structure_' . $env['courseid'])
+        );
+    }
+
+    /**
+     * A removal that fails ends there: nothing new is written, the modules not yet removed stay, and the result
+     * says how far it got.
+     */
+    public function test_a_failed_removal_stops_and_says_so(): void {
+        global $DB;
+        $env = $this->setup_course();
+        set_config('coursebinenable', 0, 'tool_recyclebin');
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+        $this->script_generation();
+        $skill = new class extends scaffold_course_content_skill {
+            /** @var int Deletions asked for so far. */
+            public int $deletions = 0;
+
+            /**
+             * The first module goes, the second one fails.
+             *
+             * @param int $cmid
+             * @return void
+             */
+            protected function delete_course_module(int $cmid): void {
+                $this->deletions++;
+                if ($this->deletions > 1) {
+                    throw new \coding_exception('the backup for the recycle bin failed');
+                }
+                parent::delete_course_module($cmid);
+            }
+        };
+        $dto = $skill->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 1, 'existingcontent' => 'replace'],
+            $env['contextid'],
+            $env['userid']
+        );
+        $this->assertSame('pass', $dto->to_array()['status'], json_encode($dto->issues));
+
+        $result = $skill->execute($dto->preparedinput, $env['contextid'], $env['userid']);
+
+        $this->assertSame('error', $result['status']);
+        $this->assertStringStartsWith('1 of 2 activities', (string)$result['detail']);
+        $this->assertStringContainsString('No new content was written.', (string)$result['detail']);
+        $this->assertArrayNotHasKey('touched_objects', $result);
+        $left = array_map('intval', array_keys($DB->get_records('course_modules', ['course' => $env['courseid']], 'id')));
+        $this->assertCount(1, $left, 'one earlier page is left, nothing new was written');
+        $this->assertContains($left[0], $own);
+        $shown = array_map('intval', array_keys(get_fast_modinfo(get_course($env['courseid']), $env['userid'])->get_cms()));
+        $this->assertSame($left, $shown, 'the course shows what the database holds');
+    }
+
+    /**
+     * A removal that fails at once changes nothing.
+     */
+    public function test_a_removal_that_fails_at_once_changes_nothing(): void {
+        global $DB;
+        $env = $this->setup_course();
+        $own = $this->create_pages($env['courseid'], 2);
+        $this->declare_created($env, $own);
+        $this->script_generation();
+        $skill = new class extends scaffold_course_content_skill {
+            /**
+             * No module can be deleted.
+             *
+             * @param int $cmid
+             * @return void
+             */
+            protected function delete_course_module(int $cmid): void {
+                throw new \coding_exception('the backup for the recycle bin failed');
+            }
+        };
+        $dto = $skill->preflight(
+            ['topic' => 'Wikinger', 'chapters' => 1, 'existingcontent' => 'replace'],
+            $env['contextid'],
+            $env['userid']
+        );
+
+        $result = $skill->execute($dto->preparedinput, $env['contextid'], $env['userid']);
+
+        $this->assertSame('error', $result['status']);
+        $this->assertStringStartsWith('Nothing was changed', (string)$result['detail']);
+        $left = array_map('intval', array_keys($DB->get_records('course_modules', ['course' => $env['courseid']], 'id')));
+        $this->assertSame($own, $left);
+    }
+
+    /**
+     * The ids one group of a result's declaration names, sorted.
+     *
+     * @param array $result
+     * @param string $action
+     * @return int[]
+     */
+    private function declared_ids(array $result, string $action): array {
+        $ids = [];
+        foreach ((array)($result['touched_objects'] ?? []) as $group) {
+            if (($group['action'] ?? '') === $action) {
+                $ids = array_merge($ids, array_map('intval', (array)$group['ids']));
+            }
+        }
+        sort($ids);
+        return $ids;
+    }
+
+    /**
+     * Script the generation: an outline with as many chapters as asked for, and chapter text.
+     *
+     * @return void
+     */
+    private function script_generation(): void {
+        llm_call_service::set_test_responder(function (string $actionclass, string $prompt): string {
+            if (str_contains($prompt, 'drafting the structure')) {
+                preg_match('/Number of content chapters: (\d+)/', $prompt, $m);
+                $chapters = [];
+                for ($i = 1; $i <= (int)($m[1] ?? 2); $i++) {
+                    $chapters[] = ['title' => 'Kapitel ' . $i];
+                }
+                return json_encode([
+                    'welcometitle' => 'Willkommen',
+                    'welcomehtml' => '<p>Willkommen!</p>',
+                    'overviewhtml' => '<p>Überblick.</p>',
+                    'chapters' => $chapters,
+                    'summarytitle' => 'Zusammenfassung',
+                    'summaryhtml' => '<p>Recap.</p>',
+                ]);
+            }
+            return '<h3>Abschnitt</h3><p>' . str_repeat('Inhalt. ', 50) . '</p>';
+        });
+    }
+
+    /**
+     * Create pages in the course and return their course module ids, sorted.
+     *
+     * @param int $courseid
+     * @param int $count
+     * @return int[]
+     */
+    private function create_pages(int $courseid, int $count): array {
+        $cmids = [];
+        for ($i = 0; $i < $count; $i++) {
+            $cmids[] = (int)$this->getDataGenerator()->create_module('page', ['course' => $courseid])->cmid;
+        }
+        sort($cmids);
+        return $cmids;
+    }
+
+    /**
+     * Let the user's conversation in the course have created these course modules: an executed step of the
+     * thread declared them, as the ledger stores it.
+     *
+     * @param array $env
+     * @param int[] $cmids
+     * @return void
+     */
+    private function declare_created(array $env, array $cmids): void {
+        $store = new conversation_store();
+        $threadid = (int)$store->get_or_create_thread($env['userid'], $env['contextid'])->id;
+        (new execution_observation_ledger($store))->append_from_results($threadid, [
+            ['skill' => 'course.scaffold_course_content', 'status' => 'executed', 'observation_full' => 'Content created.'],
+        ], ['run_id' => 1, execution_observation_ledger::RESULT_TOUCHED_OBJECTS => [
+            0 => ['groups' => [['type' => 'core:course_module', 'action' => 'created', 'ids' => $cmids]], 'complete' => true],
+        ]]);
     }
 
     /**

@@ -26,6 +26,7 @@ use bookingextension_agent\local\wizard\services\activities\activity_creation_se
 use bookingextension_agent\local\wizard\services\activities\module_form_contract;
 use bookingextension_agent\local\wizard\services\activities\quiz_question_service;
 use bookingextension_agent\local\wizard\services\course\course_content_generation_service;
+use bookingextension_agent\local\wizard\services\localized_string_service;
 use context;
 use context_course;
 use moodle_url;
@@ -58,6 +59,12 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
 
     /** Default number of content chapters. */
     private const DEFAULT_CHAPTERS = 4;
+
+    /** @var string Thread metadata key (plus the course id) for the structure of this conversation's last run. */
+    private const STRUCTURE_KEY = 'scaffold_structure_';
+
+    /** @var string[] The structure fields a replacing run takes over from the run it replaces. */
+    private const STRUCTURE_FIELDS = ['chapters', 'practicequizzes', 'finalquiz', 'quizquestions'];
 
     /** Questions per practice quiz. */
     private const PRACTICE_QUIZ_QUESTIONS = 4;
@@ -117,6 +124,21 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         ];
         if (\bookingextension_agent\local\wizard\services\llm\llm_call_service::content_model_enabled()) {
             $rows[] = ['label' => 'Content model', 'value' => 'enhanced (second model)'];
+        }
+        // The course already holds content this conversation created: the card says what happens to it.
+        $existing = (string)($input['existingcontent'] ?? '');
+        if ($existing === 'replace' || $existing === 'keep') {
+            $lang = trim((string)($input['outputlang'] ?? ''));
+            $names = array_values(array_map('strval', (array)($input['existingnames'] ?? [])));
+            $rows[] = [
+                'label' => localized_string_service::get('agent_scaffold_existing_label', 'bookingextension_agent', null, $lang),
+                'value' => localized_string_service::get(
+                    'agent_scaffold_existing_' . $existing,
+                    'bookingextension_agent',
+                    (object)['count' => count($names), 'names' => implode(', ', $names)],
+                    $lang
+                ),
+            ];
         }
 
         return [
@@ -210,6 +232,13 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 'override' => [
                     'type' => 'array',
                     'description' => 'Explicit override tokens for confirmed exceptions (e.g. course_not_empty).',
+                    'required' => false,
+                ],
+                'existingcontent' => [
+                    'type' => 'string',
+                    'enum' => ['replace', 'keep'],
+                    'description' => 'Only after the system offered this choice: replace (remove what this conversation '
+                        . 'created here before) or keep (add next to it). Else leave out.',
                     'required' => false,
                 ],
             ],
@@ -319,6 +348,21 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             return $this->clarify('What topic should the course content cover?', 'SCAFFOLD_TOPIC_REQUIRED');
         }
 
+        // A command that replaces this conversation's earlier content takes over what it leaves out from the run
+        // it replaces (thread 13276: "I only wanted 3 chapters" named the chapters and nothing else, and the quiz
+        // of the first request was gone with the replaced content). Read from the thread, never from the wording;
+        // a value the command gives - also an explicit false - stays. The card shows the result.
+        $foreign = $this->list_foreign_activities($course, $userid);
+        $ownwork = !empty($foreign) && $this->all_created_in_this_conversation($foreign, $userid, $contextid);
+        if ($ownwork && trim((string)($input['existingcontent'] ?? '')) === 'replace') {
+            $previous = $this->thread_memory()->get_value($userid, $contextid, self::STRUCTURE_KEY . (int)$course->id);
+            foreach (self::STRUCTURE_FIELDS as $field) {
+                if (is_array($previous) && array_key_exists($field, $previous) && !array_key_exists($field, $input)) {
+                    $input[$field] = $previous[$field];
+                }
+            }
+        }
+
         // Deterministic structure clarification: fires exactly when NONE of the structure
         // parameters were provided — one consolidated question, defaults spelled out. B4 (Georg
         // 2026-07-14): it also asks the per-quiz question count, which has no silent default.
@@ -365,8 +409,41 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         // expected slots are UPDATED instead of blocking. Thread 586: the plain count>0 check
         // fired on the auto-created announcements forum of every fresh course.
         $overrides = array_map('strval', is_array($input['override'] ?? null) ? $input['override'] : []);
-        $foreign = $this->list_foreign_activities($course, $userid);
-        if (!in_array('course_not_empty', $overrides, true) && !empty($foreign)) {
+        $confirmed = in_array('course_not_empty', $overrides, true);
+
+        // Everything in the course is this conversation's own earlier work (Wunderbyte-GmbH/Wunderbyte-GmbH#2888,
+        // thread 12440: "I only wanted 3 chapters" left both sets standing): the user chooses between replacing it
+        // and adding next to it. Derived from engine state alone - what the thread's steps declared as created,
+        // against what is in the course now - never from the wording of the request.
+        $existingcontent = '';
+        if ($ownwork) {
+            $choice = trim((string)($input['existingcontent'] ?? ''));
+            if (in_array($choice, ['replace', 'keep'], true)) {
+                $existingcontent = $choice;
+            } else if ($confirmed) {
+                $existingcontent = 'keep';
+            } else {
+                $count = count($foreign);
+                return $this->invalid([[
+                    'code' => 'SCAFFOLD_OWN_CONTENT_CHOICE_REQUIRED',
+                    'severity' => 'needs_clarification',
+                    'message' => 'The course "' . $course->fullname . '" holds ' . $count . ' activity(ies), all of them '
+                        . 'created earlier in this conversation. New content can replace them or be added next to them.',
+                    'user_question' => 'This course already holds the content created earlier in this conversation. '
+                        . 'Replace it with the new content, or keep it and add the new content next to it?',
+                    'field' => 'existingcontent',
+                    'candidates' => [
+                        ['id' => 'replace', 'label' => 'Replace: remove the ' . $count . ' activity(ies) created earlier in '
+                            . 'this conversation, then create the new content'],
+                        ['id' => 'keep', 'label' => 'Keep them and add the new content next to them'],
+                    ],
+                ]]);
+            }
+            $confirmed = true;
+        }
+        $own = $existingcontent === '' ? [] : $foreign;
+
+        if (!$confirmed && !empty($foreign)) {
             return $this->invalid([[
                 'code' => 'SCAFFOLD_COURSE_NOT_EMPTY_CONFIRM_REQUIRED',
                 'severity' => 'needs_confirmation',
@@ -387,6 +464,11 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             'quizquestions' => max(1, (int)($input['quizquestions'] ?? 0)),
             'outputlang' => trim((string)($input['outputlang'] ?? '')),
             'ambientcontextid' => (int)$contextid,
+            // What happens to the content this conversation created here before ('' when there is none): the card
+            // names it, and 'replace' removes exactly these course modules before the new content is written.
+            'existingcontent' => $existingcontent,
+            'existingcmids' => array_values(array_map(static fn($cm): int => (int)$cm->id, $own)),
+            'existingnames' => array_values(array_map(static fn($cm): string => (string)$cm->name, $own)),
         ]);
     }
 
@@ -435,6 +517,27 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         // The course modules this run creates, declared in the result so that the conversation knows its own work.
         $createdcmids = [];
         $modelfallback = !empty($outlineresult['fallback']);
+
+        // 1b) The user chose to replace what this conversation created here before. It goes first, and only now
+        // that the new outline exists: a failed outline writes nothing and removes nothing.
+        $removedcmids = [];
+        $freedsections = [];
+        if ((string)($preparedinput['existingcontent'] ?? '') === 'replace') {
+            $wanted = array_map('intval', (array)($preparedinput['existingcmids'] ?? []));
+            [$removedcmids, $freedsections, $failure] = $this->remove_own_activities($course, $wanted, $userid, $ambient);
+            if ($failure !== '') {
+                // Moodle's deletion can fail (the recycle bin backs every module up first, and a backup hook of any
+                // installed plugin runs in that). Nothing new is written then, and the result says what is gone.
+                return $this->build_error_result(
+                    (empty($removedcmids)
+                        ? 'Nothing was changed: the content created earlier in this conversation could not be removed'
+                        : count($removedcmids) . ' of ' . count($wanted) . ' activities created earlier in this '
+                            . 'conversation were removed, then the removal failed; the others stay')
+                    . ' (' . $failure . '). No new content was written.'
+                );
+            }
+            $course = get_course($courseid);
+        }
 
         // 2) Welcome section (section 0 keeps the course default name).
         $this->ensure_sections($course, count($chaptertitles) + 2);
@@ -526,8 +629,21 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             $questioncount += $finalquizcount;
         }
         $stages[] = 'closing section';
+        // Sections that held the replaced content, lie behind the new structure and are empty now, get their
+        // default name back: a replaced course otherwise kept a trailing empty section under its former title.
+        $this->reset_freed_sections_behind($courseid, $closingsection, $freedsections, $userid);
         if ($modelfallback) {
             $warnings[] = get_string('agent_contentmodel_fallback', 'bookingextension_agent');
+        }
+
+        // The structure of this run, for a later command of the same conversation that replaces it.
+        if ($threadid > 0) {
+            $wantsquiz = !empty($preparedinput['practicequizzes']) || !empty($preparedinput['finalquiz']);
+            $store->set_thread_metadata_value($threadid, self::STRUCTURE_KEY . $courseid, [
+                'chapters' => count($chaptertitles),
+                'practicequizzes' => !empty($preparedinput['practicequizzes']),
+                'finalquiz' => !empty($preparedinput['finalquiz']),
+            ] + ($wantsquiz ? ['quizquestions' => (int)($preparedinput['quizquestions'] ?? 0)] : []));
         }
 
         $courseurl = (new moodle_url('/course/view.php', ['id' => $courseid]))->out(false);
@@ -538,6 +654,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             . ', link=' . $courseurl . ').'
             . ($finalquizcount > 0 ? ' The graded final quiz is complete (' . $finalquizcount
                 . ' questions); no separate quiz step is needed.' : '')
+            . (empty($removedcmids) ? '' : ' Replaced: the ' . count($removedcmids) . ' activity(ies) created earlier '
+                . 'in this conversation were removed first.')
             . (empty($warnings) ? '' : ' WARNINGS: ' . implode(' | ', $warnings));
 
         return [
@@ -552,10 +670,87 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 'questions' => $questioncount,
             ],
             // The pages and quizzes this run created, by course module id (kept in the conversation's ledger).
-            'touched_objects' => [
-                ['type' => 'core:course_module', 'action' => 'created', 'ids' => $createdcmids],
-            ],
+            'touched_objects' => array_merge(
+                [['type' => 'core:course_module', 'action' => 'created', 'ids' => $createdcmids]],
+                empty($removedcmids) ? [] : [['type' => 'core:course_module', 'action' => 'deleted', 'ids' => $removedcmids]]
+            ),
         ];
+    }
+
+    /**
+     * Remove course modules this conversation created, for a replace the user confirmed.
+     *
+     * Each id is checked again at this moment: it has to be declared as created in the ledger of the user's
+     * thread and to be a module of this course. Anything else stays. Moodle deletes the module, so the recycle
+     * bin of the course keeps it where it is switched on. The first deletion that fails ends the removal.
+     *
+     * @param \stdClass $course
+     * @param int[] $cmids The course modules the prepared command names.
+     * @param int $userid
+     * @param int $contextid The context the conversation lives in.
+     * @return array{0: int[], 1: int[], 2: string} The removed course module ids, the numbers of the sections they
+     *         were in, and the cause of a failed deletion ('' when all went through).
+     */
+    private function remove_own_activities(\stdClass $course, array $cmids, int $userid, int $contextid): array {
+        $created = $this->thread_memory()->get_touched_ids($userid, $contextid, 'core:course_module', 'created');
+        $cms = get_fast_modinfo($course, $userid)->get_cms();
+        $removed = [];
+        $sections = [];
+        foreach ($cmids as $cmid) {
+            if (!in_array($cmid, $created['ids'], true) || !isset($cms[$cmid]) || !empty($cms[$cmid]->deletioninprogress)) {
+                continue;
+            }
+            $sectionnum = (int)$cms[$cmid]->sectionnum;
+            try {
+                $this->delete_course_module($cmid);
+            } catch (\Throwable $e) {
+                return [$removed, array_values($sections), $e->getMessage()];
+            }
+            $removed[] = $cmid;
+            $sections[$sectionnum] = $sectionnum;
+        }
+
+        return [$removed, array_values($sections), ''];
+    }
+
+    /**
+     * Delete one course module the way Moodle does it.
+     *
+     * @param int $cmid
+     * @return void
+     */
+    protected function delete_course_module(int $cmid): void {
+        course_delete_module($cmid);
+    }
+
+    /**
+     * Give sections their default name back where they lie behind the last section in use and hold no activity.
+     *
+     * A replaced course otherwise kept a trailing empty section under the title of the former content. The
+     * section itself stays: it may have been there before the conversation.
+     *
+     * @param int $courseid
+     * @param int $lastused The number of the last section the new structure uses.
+     * @param int[] $sectionnums The sections the removed activities were in.
+     * @param int $userid
+     * @return void
+     */
+    private function reset_freed_sections_behind(int $courseid, int $lastused, array $sectionnums, int $userid): void {
+        global $DB;
+        if (empty($sectionnums)) {
+            return;
+        }
+        $course = get_course($courseid);
+        $filled = get_fast_modinfo($course, $userid)->get_sections();
+        foreach ($sectionnums as $num) {
+            if ($num <= $lastused || !empty($filled[$num])) {
+                continue;
+            }
+            $section = $DB->get_record('course_sections', ['course' => $courseid, 'section' => $num], '*', IGNORE_MISSING);
+            if ($section) {
+                course_update_section($course, $section, ['name' => null]);
+            }
+        }
     }
 
     /**
@@ -582,9 +777,42 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             ) {
                 continue;
             }
+            // A module type that is never shown on the course page is no course content. Moodle 5.0 keeps the
+            // questions of a course in such a module, which the import of generated questions adds: without this
+            // a course counted as "not empty" for good once a quiz had been generated in it.
+            if (
+                defined('FEATURE_CAN_DISPLAY')
+                && plugin_supports('mod', $cm->modname, FEATURE_CAN_DISPLAY, true) === false
+            ) {
+                continue;
+            }
             $foreign[] = $cm;
         }
         return $foreign;
+    }
+
+    /**
+     * Whether every one of these activities was created by a step of the user's conversation in this context.
+     *
+     * Read from the engine's ledger of the thread (what the steps declared as created). Where no thread is found
+     * or one activity is not in the list, the answer is no, and the skill treats the content as someone else's.
+     *
+     * @param \cm_info[] $activities
+     * @param int $userid
+     * @param int $contextid
+     * @return bool
+     */
+    private function all_created_in_this_conversation(array $activities, int $userid, int $contextid): bool {
+        $created = $this->thread_memory()->get_touched_ids($userid, $contextid, 'core:course_module', 'created');
+        if (empty($created['ids'])) {
+            return false;
+        }
+        foreach ($activities as $cm) {
+            if (!in_array((int)$cm->id, $created['ids'], true)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
