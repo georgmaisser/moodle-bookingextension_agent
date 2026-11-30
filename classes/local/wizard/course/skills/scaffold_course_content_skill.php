@@ -432,6 +432,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         $chaptertitles = array_values((array)$outline['chapters']);
         $stages = [];
         $warnings = [];
+        // The course modules this run creates, declared in the result so that the conversation knows its own work.
+        $createdcmids = [];
         $modelfallback = !empty($outlineresult['fallback']);
 
         // 2) Welcome section (section 0 keeps the course default name).
@@ -439,7 +441,7 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         $course = get_course($courseid);
         $welcometitle = trim((string)($outline['welcometitle'] ?? ''));
         $this->set_section_name($course, 0, $welcometitle);
-        $this->create_page(
+        $createdcmids[] = $this->create_page(
             $course,
             0,
             $welcometitle !== '' ? $welcometitle : 'Overview',
@@ -475,7 +477,7 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             if (empty($chapter['success'])) {
                 $warnings[] = 'chapter ' . ($i + 1) . ' content generation failed: ' . (string)$chapter['error'];
             }
-            $this->create_page($course, $sectionnum, (string)$chaptertitle, '', $pagehtml);
+            $createdcmids[] = $this->create_page($course, $sectionnum, (string)$chaptertitle, '', $pagehtml);
 
             if (!empty($preparedinput['practicequizzes'])) {
                 $questioncount += $this->create_generated_quiz(
@@ -488,7 +490,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                     $quizservice,
                     $userid,
                     $ambient,
-                    $warnings
+                    $warnings,
+                    $createdcmids
                 );
             }
             $stages[] = 'chapter ' . ($i + 1);
@@ -498,7 +501,7 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         $closingsection = count($chaptertitles) + 1;
         $summarytitle = trim((string)($outline['summarytitle'] ?? ''));
         $this->set_section_name($course, $closingsection, $summarytitle);
-        $this->create_page(
+        $createdcmids[] = $this->create_page(
             $course,
             $closingsection,
             $summarytitle !== '' ? $summarytitle : 'Summary',
@@ -517,7 +520,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 $quizservice,
                 $userid,
                 $ambient,
-                $warnings
+                $warnings,
+                $createdcmids
             );
             $questioncount += $finalquizcount;
         }
@@ -546,6 +550,10 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 'courseid' => $courseid,
                 'chapters' => count($chaptertitles),
                 'questions' => $questioncount,
+            ],
+            // The pages and quizzes this run created, by course module id (kept in the conversation's ledger).
+            'touched_objects' => [
+                ['type' => 'core:course_module', 'action' => 'created', 'ids' => $createdcmids],
             ],
         ];
     }
@@ -626,9 +634,9 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
      * @param string $name
      * @param string $intro
      * @param string $contenthtml
-     * @return void
+     * @return int The course module id of the created page.
      */
-    private function create_page(\stdClass $course, int $sectionnum, string $name, string $intro, string $contenthtml): void {
+    private function create_page(\stdClass $course, int $sectionnum, string $name, string $intro, string $contenthtml): int {
         $moduleinfo = (new module_form_contract())->build_prepared_moduleinfo(
             $course,
             'page',
@@ -642,7 +650,9 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         // directly so the generated body survives the create (thread: empty chapter pages).
         $moduleinfo->content = $contenthtml;
         $moduleinfo->contentformat = FORMAT_HTML;
-        (new activity_creation_service())->create($moduleinfo, $course);
+        $created = (new activity_creation_service())->create($moduleinfo, $course);
+
+        return (int)$created['cmid'];
     }
 
     /**
@@ -658,6 +668,7 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
      * @param int $userid
      * @param int $ambientcontextid
      * @param string[] $warnings Collector for non-fatal failures.
+     * @param int[] $createdcmids Collector for the course module id of the quiz, once it exists.
      * @return int The number of questions actually referenced into the created quiz (0 on skip/fail).
      */
     private function create_generated_quiz(
@@ -670,7 +681,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         quiz_question_service $quizservice,
         int $userid,
         int $ambientcontextid,
-        array &$warnings
+        array &$warnings,
+        array &$createdcmids
     ): int {
         $coursecontext = context_course::instance((int)$course->id);
         $generated = $quizservice->generate_into_bank(
@@ -704,6 +716,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 . ' (the generated questions remain in the question bank)';
             return 0;
         }
+        // The quiz exists from here on, also when its questions cannot be added below.
+        $createdcmids[] = (int)$created['cmid'];
 
         $population = $quizservice->reference_existing($course, (int)$created['instance'], $generated['questionids']);
         if (($population['error'] ?? null) !== null) {

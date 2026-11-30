@@ -119,6 +119,43 @@ final class scaffold_observation_counts_test extends advanced_testcase {
             (int)$produced['questions'],
             'produced_outputs.questions must be the IST count (5), never the requested Soll (8)'
         );
+
+        // The result declares what the run created (Wunderbyte-GmbH/Wunderbyte-GmbH#2898): the four pages and the
+        // quiz, by course module id, so that the conversation can tell its own work from what was there before.
+        // The question bank module that Moodle 5.0 adds to a course for imported questions is no content of the
+        // run and is not declared.
+        $incourse = [];
+        foreach (get_fast_modinfo($course, $env['userid'])->get_cms() as $cm) {
+            if (in_array($cm->modname, ['page', 'quiz'], true)) {
+                $incourse[] = (int)$cm->id;
+            }
+        }
+        sort($incourse);
+        $this->assertCount(5, $incourse, 'welcome, two chapters, summary and the final quiz');
+        $declared = (array)($result['touched_objects'] ?? []);
+        $this->assertCount(1, $declared, 'one group: the created course modules');
+        $this->assertSame('core:course_module', $declared[0]['type'] ?? null);
+        $this->assertSame('created', $declared[0]['action'] ?? null);
+        $ids = array_map('intval', (array)($declared[0]['ids'] ?? []));
+        sort($ids);
+        $this->assertSame($incourse, $ids, 'exactly the pages and the quiz that are in the course now');
+    }
+
+    /**
+     * A run that fails before it writes anything declares nothing.
+     */
+    public function test_a_failed_run_declares_nothing(): void {
+        $env = $this->setup_course();
+        llm_call_service::set_test_responder(static function (): string {
+            return 'this is not json';
+        });
+
+        $skill = new scaffold_course_content_skill();
+        $dto = $skill->preflight(['topic' => 'Wikinger', 'chapters' => 2], $env['contextid'], $env['userid']);
+        $result = $skill->execute($dto->preparedinput, $env['contextid'], $env['userid']);
+
+        $this->assertSame('error', $result['status']);
+        $this->assertArrayNotHasKey('touched_objects', $result);
     }
 
     /**
