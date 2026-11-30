@@ -530,8 +530,9 @@ final class scaffold_course_content_skill_test extends advanced_testcase {
     /**
      * Thread 13276 (Praxissuite K3-b on the real model, 30.11.2026): the first request asked for a final quiz with
      * five questions, the correction named three chapters and nothing else, and the replaced course had no quiz.
-     * A replacing command takes over the structure of the run it replaces for what it leaves out; what it gives,
-     * an explicit false included, stays. Adding next to the earlier content takes nothing over.
+     * A replacing command that names some structure takes over the rest from the run it replaces; what it gives,
+     * an explicit false included, stays. Adding next to the earlier content takes nothing over, and neither does
+     * a command that names no structure at all.
      */
     public function test_a_replacing_command_takes_over_what_it_leaves_out(): void {
         $env = $this->setup_course();
@@ -556,9 +557,18 @@ final class scaffold_course_content_skill_test extends advanced_testcase {
         $rows = array_column((array)$skill->describe_proposed_action($replace)['rows'], 'value', 'label');
         $this->assertSame('yes (graded)', $rows['Final quiz'], 'and the card shows it');
 
-        $onlyreplace = $prepare(['existingcontent' => 'replace']);
-        $this->assertSame(4, $onlyreplace['chapters'], 'no structure given at all: the one of the replaced run');
-        $this->assertTrue($onlyreplace['finalquiz']);
+        // Thread 13282: the correction arrived as topic and 'replace' alone. Nothing is taken over then; the skill
+        // asks for the structure, as it does for every command that names none.
+        $nostructure = $skill->preflight(
+            ['topic' => 'Seidenstraße', 'existingcontent' => 'replace'],
+            $env['contextid'],
+            $env['userid']
+        )->to_array();
+        $this->assertSame(['SCAFFOLD_STRUCTURE_REQUIRED'], array_values((array)$nostructure['issue_codes']));
+
+        $quizonly = $prepare(['finalquiz' => true, 'existingcontent' => 'replace']);
+        $this->assertSame(4, $quizonly['chapters'], 'the chapters of the replaced run where the command names other structure');
+        $this->assertSame(5, $quizonly['quizquestions']);
 
         $noquiz = $prepare(['chapters' => 3, 'finalquiz' => false, 'existingcontent' => 'replace']);
         $this->assertFalse($noquiz['finalquiz'], 'an explicit false is a value the command gives');

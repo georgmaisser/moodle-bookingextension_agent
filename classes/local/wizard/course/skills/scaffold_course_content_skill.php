@@ -352,9 +352,15 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         // it replaces (thread 13276: "I only wanted 3 chapters" named the chapters and nothing else, and the quiz
         // of the first request was gone with the replaced content). Read from the thread, never from the wording;
         // a value the command gives - also an explicit false - stays. The card shows the result.
+        // Only a command that names some structure itself takes the rest over. One that names none (thread 13282:
+        // the same correction arrived as topic and "replace" alone) is asked for the structure below, as before:
+        // taking everything over there rebuilt the four chapters the user had just corrected.
         $foreign = $this->list_foreign_activities($course, $userid);
         $ownwork = !empty($foreign) && $this->all_created_in_this_conversation($foreign, $userid, $contextid);
-        if ($ownwork && trim((string)($input['existingcontent'] ?? '')) === 'replace') {
+        $namesstructure = array_key_exists('chapters', $input)
+            || array_key_exists('practicequizzes', $input)
+            || array_key_exists('finalquiz', $input);
+        if ($ownwork && $namesstructure && trim((string)($input['existingcontent'] ?? '')) === 'replace') {
             $previous = $this->thread_memory()->get_value($userid, $contextid, self::STRUCTURE_KEY . (int)$course->id);
             foreach (self::STRUCTURE_FIELDS as $field) {
                 if (is_array($previous) && array_key_exists($field, $previous) && !array_key_exists($field, $input)) {
