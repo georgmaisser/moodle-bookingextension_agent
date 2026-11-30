@@ -57,8 +57,16 @@ class runtime_feature_flags {
      */
     public const POSTCONDITION_ENFORCEMENT_MODE = 'postcondition_enforcement_mode';
 
+    /**
+     * An open clarification also keeps the choices it offered and the parameters of the command it was about, and
+     * the next turn's selection and construction prompts get them (Wunderbyte-GmbH/Wunderbyte-GmbH#2898, stage 3).
+     * Off unless set: it adds context to a prompt, and whether that helps is measured before it stays.
+     */
+    public const PENDING_CLARIFICATION_DETAILS = 'pending_clarification_details';
+
     /** @var string[] Known and supported runtime feature flags. */
     private const KNOWN_FLAGS = [
+        self::PENDING_CLARIFICATION_DETAILS,
         self::FAMILY_DISCOVERY_ENABLED,
         self::FAMILY_EMBEDDINGS_ENABLED,
         self::STAGED_DISCOVERY_ENABLED,

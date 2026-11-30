@@ -183,6 +183,31 @@ class phase_prompt_bundle_builder {
     }
 
     /**
+     * The choices an open clarification offered, as prompt lines (empty when its record carries none).
+     *
+     * @param array $pendingclarification
+     * @return string[]
+     */
+    private static function pending_choice_lines(array $pendingclarification): array {
+        $lines = [];
+        foreach ((array)($pendingclarification['choices'] ?? []) as $group) {
+            if (!is_array($group) || empty($group['candidates']) || !is_array($group['candidates'])) {
+                continue;
+            }
+            $field = trim((string)($group['field'] ?? ''));
+            $lines[] = '- choices offered' . ($field !== '' ? ' for ' . $field : '') . ':';
+            foreach ($group['candidates'] as $candidate) {
+                if (!is_array($candidate)) {
+                    continue;
+                }
+                $label = str_replace(['"', "\r", "\n"], ["'", ' ', ' '], (string)($candidate['label'] ?? ''));
+                $lines[] = '  - id=' . (string)($candidate['id'] ?? '') . ($label !== '' ? ' label="' . $label . '"' : '');
+            }
+        }
+        return $lines;
+    }
+
+    /**
      * Build the full prompt string from system prompt + message history + observations.
      *
      * Observations (from prior internal loop tool executions) are injected near the [ASSISTANT]
@@ -283,6 +308,9 @@ class phase_prompt_bundle_builder {
             if (!empty($issuecodes)) {
                 $lines[] = '- issue codes: ' . implode(', ', $issuecodes);
             }
+            foreach (self::pending_choice_lines($pendingclarification) as $line) {
+                $lines[] = $line;
+            }
             $lines[] = 'If the user\'s current reply answers that question or corrects a detail of that '
                 . 'attempted action (for example a different name or value), select ' . $pendingskill
                 . ' again — construction applies the corrected details.';
@@ -290,6 +318,31 @@ class phase_prompt_bundle_builder {
                 . 'normally instead.';
             $lines[] = 'Never select a skill that would operate on an entity this attempted action has '
                 . 'not created yet.';
+            $parts[] = "[PENDING CLARIFICATION CONTEXT]\n" . implode("\n", $lines);
+        }
+
+        // Stage 3 of Wunderbyte-GmbH/Wunderbyte-GmbH#2898: the constructor of the turn that answers a question gets
+        // what the question was about as values - the parameters of the command that was not run and the choices
+        // offered. Engine state only, and only when the record carries them (a runtime flag decides that).
+        $attemptedinput = is_array($pendingclarification['attempted_input'] ?? null)
+            ? (array)$pendingclarification['attempted_input']
+            : [];
+        $choicelines = self::pending_choice_lines($pendingclarification);
+        if (
+            $phase === orchestrator_prompt_profile_service::PHASE_PARAMETER_CONSTRUCTION
+            && $pendingskill !== ''
+            && (!empty($attemptedinput) || !empty($choicelines))
+        ) {
+            $lines = ['The previous assistant turn asked the user a question about a command of this skill that was not run.'];
+            if (!empty($attemptedinput)) {
+                $lines[] = '- parameters of that command: '
+                    . json_encode($attemptedinput, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            }
+            foreach ($choicelines as $line) {
+                $lines[] = $line;
+            }
+            $lines[] = 'The user\'s reply answers that question. Keep the parameters of that command which the reply does '
+                . 'not change. A choice the reply picks goes into the field named with the choices, as its id.';
             $parts[] = "[PENDING CLARIFICATION CONTEXT]\n" . implode("\n", $lines);
         }
 

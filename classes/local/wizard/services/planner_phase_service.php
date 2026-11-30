@@ -193,7 +193,7 @@ class planner_phase_service {
         if ($pendingraw !== '') {
             $decoded = json_decode($pendingraw, true);
             if (is_array($decoded)) {
-                $pendingclarification = $decoded;
+                $pendingclarification = $this->mask_pending_clarification_details($threadid, $decoded);
             }
         }
         $prompt = $this->build_prompt(
@@ -457,6 +457,17 @@ class planner_phase_service {
                     . 'of yours leaves such a value open.']
             );
         }
+        // Stage 3 of #2898: the open clarification of this skill, with what it kept as values (runtime flag).
+        $pendingclarification = [];
+        if (runtime_feature_flags::is_enabled(runtime_feature_flags::PENDING_CLARIFICATION_DETAILS)) {
+            $pending = json_decode(
+                trim((string)$this->store->get_thread_metadata_value($threadid, 'clarification_pending_action')),
+                true
+            );
+            if (is_array($pending) && trim((string)($pending['skill'] ?? '')) === trim((string)$selectedskill)) {
+                $pendingclarification = $this->mask_pending_clarification_details($threadid, $pending);
+            }
+        }
         $prompt = $this->build_prompt(
             $systemprompt,
             $promptmessages,
@@ -468,7 +479,7 @@ class planner_phase_service {
             [],
             $runtimeblocks['volatile'],
             $selectedskillisreadonly,
-            [],
+            $pendingclarification,
             $selectedskillinput,
             $this->resolve_plan_step($threadid, $selectionstate)
         );
@@ -601,6 +612,27 @@ class planner_phase_service {
         ]];
 
         return $phaseoutput;
+    }
+
+    /**
+     * Mask what an open clarification kept as values before it goes into a prompt.
+     *
+     * The choices come from a skill's preflight issue and the parameters from a constructed command; both can
+     * carry a person's name (an option title, a trainer). They are masked like every observation (P2).
+     *
+     * @param int $threadid
+     * @param array $pending The record of the open clarification.
+     * @return array
+     */
+    private function mask_pending_clarification_details(int $threadid, array $pending): array {
+        $anonymizer = null;
+        foreach (['choices', 'attempted_input'] as $key) {
+            if (!empty($pending[$key]) && is_array($pending[$key])) {
+                $anonymizer = $anonymizer ?? new \bookingextension_agent\local\wizard\privacy_anonymizer($this->store);
+                $pending[$key] = (array)$anonymizer->anonymize_value_for_llm($threadid, $pending[$key]);
+            }
+        }
+        return $pending;
     }
 
     /**
