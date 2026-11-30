@@ -1654,6 +1654,8 @@ class agent_decision_service {
                     'run_id' => (int)$runid,
                     'commands' => $preparedcommands,
                     'queue_item_ids' => $queueitemids,
+                    execution_observation_ledger::RESULT_TOUCHED_OBJECTS =>
+                        (array)($feedback[execution_observation_ledger::RESULT_TOUCHED_OBJECTS] ?? []),
                 ]
             );
             $message = trim((string)($feedback['message'] ?? ''));

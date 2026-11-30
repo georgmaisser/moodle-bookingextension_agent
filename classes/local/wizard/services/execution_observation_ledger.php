@@ -56,6 +56,20 @@ class execution_observation_ledger {
     /** Maximum number of persisted observation entries per thread. */
     private const MAX_ENTRIES = 100;
 
+    /**
+     * Result key by which a skill declares the objects its step created, updated or deleted
+     * (Wunderbyte-GmbH/Wunderbyte-GmbH#2898): a list of groups ['type' => '<component>:<kind>', 'action' => one of
+     * TOUCHED_ACTIONS, 'ids' => positive ints]. The type is opaque to the engine. The declaration is kept in the
+     * ledger only; it is no part of the results that go to the client or into a prompt.
+     */
+    public const RESULT_TOUCHED_OBJECTS = 'touched_objects';
+
+    /** The actions a declaration of touched objects may name. */
+    public const TOUCHED_ACTIONS = ['created', 'updated', 'deleted'];
+
+    /** Maximum number of object ids kept per result; a longer declaration is cut and marked incomplete. */
+    public const MAX_TOUCHED_IDS = 500;
+
     /** @var conversation_store */
     private conversation_store $store;
 
@@ -89,6 +103,7 @@ class execution_observation_ledger {
         if ($source === '') {
             $source = 'unknown';
         }
+        $touched = is_array($meta[self::RESULT_TOUCHED_OBJECTS] ?? null) ? (array)$meta[self::RESULT_TOUCHED_OBJECTS] : [];
         $now = time();
 
         foreach ($results as $idx => $entry) {
@@ -160,6 +175,14 @@ class execution_observation_ledger {
                 continue;
             }
 
+            // What the step declared as created, updated or deleted. It is no part of the signature and is not
+            // handed on by get_recent_for_runtime(): it is kept for a later lookup, never sent along.
+            $declared = is_array($touched[$idx] ?? null) ? self::normalize_touched_objects($touched[$idx]['groups'] ?? null) : null;
+            if ($declared !== null && $status === 'executed') {
+                $ledgerentry['touched_objects'] = $declared['groups'];
+                $ledgerentry['touched_complete'] = $declared['complete'] && !empty($touched[$idx]['complete']);
+            }
+
             $ledgerentry['signature'] = $signature;
             $entries[] = $ledgerentry;
         }
@@ -226,6 +249,121 @@ class execution_observation_ledger {
         }
 
         return $runtime;
+    }
+
+    /**
+     * The ids of the objects of one kind that the steps of this thread declared with one action.
+     *
+     * The list says what was declared, not what still exists: a caller checks the objects in the database.
+     * It is incomplete when a declaration was cut at MAX_TOUCHED_IDS or when the ledger has reached its cap of
+     * entries, so that older ones may have dropped out.
+     *
+     * @param int $threadid
+     * @param string $type The kind of object, as the declaring skill names it ('<component>:<kind>').
+     * @param string $action One of TOUCHED_ACTIONS.
+     * @return array{ids: int[], complete: bool}
+     */
+    public function get_touched_ids(int $threadid, string $type, string $action): array {
+        $entries = $this->read_entries($threadid);
+        $ids = [];
+        $complete = count($entries) < self::MAX_ENTRIES;
+        foreach ($entries as $entry) {
+            if (!is_array($entry['touched_objects'] ?? null)) {
+                continue;
+            }
+            if (empty($entry['touched_complete'])) {
+                $complete = false;
+            }
+            foreach ($entry['touched_objects'] as $group) {
+                if (!is_array($group) || ($group['type'] ?? '') !== $type || ($group['action'] ?? '') !== $action) {
+                    continue;
+                }
+                foreach ((array)($group['ids'] ?? []) as $id) {
+                    $ids[(int)$id] = (int)$id;
+                }
+            }
+        }
+
+        return ['ids' => array_values($ids), 'complete' => $complete];
+    }
+
+    /**
+     * The checked declaration of touched objects of one raw skill result, null when the result declares none.
+     *
+     * Only an executed result counts: the ledger holds what happened, not what was attempted.
+     *
+     * @param array $result A raw skill result.
+     * @return array{groups: array[], complete: bool}|null
+     */
+    public static function declared_touched_objects(array $result): ?array {
+        if ((string)($result['status'] ?? '') !== 'executed' || !array_key_exists(self::RESULT_TOUCHED_OBJECTS, $result)) {
+            return null;
+        }
+
+        return self::normalize_touched_objects($result[self::RESULT_TOUCHED_OBJECTS]);
+    }
+
+    /**
+     * Check a declaration of touched objects and bring it into its stored form.
+     *
+     * A declaration in any other form than a list of groups (type, action, ids) is dropped as a whole, never taken
+     * over in part. Groups of the same type and action are merged, ids are unique per group. Above MAX_TOUCHED_IDS
+     * ids the rest is cut and the declaration is marked incomplete.
+     *
+     * @param mixed $raw
+     * @return array{groups: array[], complete: bool}|null null when nothing usable was declared
+     */
+    public static function normalize_touched_objects($raw): ?array {
+        if (!is_array($raw) || empty($raw) || array_values($raw) !== $raw) {
+            return null;
+        }
+
+        $merged = [];
+        foreach ($raw as $group) {
+            if (!is_array($group)) {
+                return null;
+            }
+            $type = $group['type'] ?? null;
+            $action = $group['action'] ?? null;
+            $ids = $group['ids'] ?? null;
+            if (
+                !is_string($type)
+                || strlen($type) > 64
+                || preg_match('/^[a-z][a-z0-9_]*:[a-z][a-z0-9_]*$/', $type) !== 1
+                || !is_string($action)
+                || !in_array($action, self::TOUCHED_ACTIONS, true)
+                || !is_array($ids)
+                || empty($ids)
+            ) {
+                return null;
+            }
+            foreach ($ids as $id) {
+                $isnumber = is_int($id) || (is_string($id) && ctype_digit($id));
+                if (!$isnumber || (int)$id <= 0) {
+                    return null;
+                }
+                $merged[$type . '|' . $action][(int)$id] = (int)$id;
+            }
+        }
+
+        $groups = [];
+        $complete = true;
+        $left = self::MAX_TOUCHED_IDS;
+        foreach ($merged as $key => $ids) {
+            if ($left <= 0) {
+                $complete = false;
+                break;
+            }
+            if (count($ids) > $left) {
+                $ids = array_slice($ids, 0, $left);
+                $complete = false;
+            }
+            [$type, $action] = explode('|', $key, 2);
+            $groups[] = ['type' => $type, 'action' => $action, 'ids' => array_values($ids)];
+            $left -= count($ids);
+        }
+
+        return ['groups' => $groups, 'complete' => $complete];
     }
 
     /**

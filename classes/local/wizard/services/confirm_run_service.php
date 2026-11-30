@@ -324,6 +324,8 @@ class confirm_run_service {
                     'run_id' => (int)$runid,
                     'commands' => $commandsforrun,
                     'queue_item_ids' => [$activequeueitemid],
+                    execution_observation_ledger::RESULT_TOUCHED_OBJECTS =>
+                        (array)($feedback[execution_observation_ledger::RESULT_TOUCHED_OBJECTS] ?? []),
                 ]
             );
 

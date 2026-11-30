@@ -69,9 +69,14 @@ class mcp_execution_service {
      * result_payload_summarizer only feeds known text channels (observation_full / usermessage /
      * detail) to the LLM; this entry closes the MCP structuredContent channel the same way.
      *
+     * 'touched_objects' is a skill's declaration of what its step created, updated or deleted
+     * (execution_observation_ledger::RESULT_TOUCHED_OBJECTS). On the chat path it is kept in the ledger and sent
+     * to nobody; it is held back here as well until it is decided whether an MCP client should get it
+     * (Wunderbyte-GmbH/Wunderbyte-GmbH#2898, #2787).
+     *
      * @var string[]
      */
-    private const STRUCTURED_CONTENT_DROPPED_KEYS = ['usermessage', 'preview', 'scaffold_zip_base64'];
+    private const STRUCTURED_CONTENT_DROPPED_KEYS = ['usermessage', 'preview', 'scaffold_zip_base64', 'touched_objects'];
 
     /** @var int Maximum observation_full characters shipped over MCP (text and structuredContent). */
     public const MCP_OBSERVATION_FULL_MAX = 16000;

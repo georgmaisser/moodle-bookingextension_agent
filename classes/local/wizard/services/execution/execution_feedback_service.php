@@ -30,6 +30,7 @@ use bookingextension_agent\local\wizard\conversation_store;
 use bookingextension_agent\local\wizard\result_payload_summarizer;
 use bookingextension_agent\local\wizard\skill_registry;
 use bookingextension_agent\local\wizard\skill_registry_factory;
+use bookingextension_agent\local\wizard\services\execution_observation_ledger;
 use bookingextension_agent\local\wizard\services\localized_string_service;
 
 /**
@@ -85,7 +86,36 @@ class execution_feedback_service {
         return [
             'message' => $message,
             'results' => $this->sanitize_results_for_client($results, $outputlang),
+            // What the steps declared as created, updated or deleted, for the observation ledger only
+            // (Wunderbyte-GmbH/Wunderbyte-GmbH#2898). It stays beside the results on purpose: they go to the
+            // client, into the run record and into the synchronizer's input, and this list is to be looked up,
+            // not sent along.
+            execution_observation_ledger::RESULT_TOUCHED_OBJECTS => $this->touched_objects_by_result($results),
         ];
+    }
+
+    /**
+     * The checked declarations of touched objects, keyed like the sanitized results.
+     *
+     * @param array $results Raw execution results.
+     * @return array[] Result index => ['groups' => array[], 'complete' => bool]; only results that declare some.
+     */
+    private function touched_objects_by_result(array $results): array {
+        $byindex = [];
+        $index = 0;
+        foreach ($results as $result) {
+            if (!is_array($result)) {
+                // The sanitizer skips such an entry too, so the indexes match its output.
+                continue;
+            }
+            $declared = execution_observation_ledger::declared_touched_objects($result);
+            if ($declared !== null) {
+                $byindex[$index] = $declared;
+            }
+            $index++;
+        }
+
+        return $byindex;
     }
 
     /**
