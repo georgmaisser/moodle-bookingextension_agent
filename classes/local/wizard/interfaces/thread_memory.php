@@ -49,4 +49,21 @@ interface thread_memory {
      * @return void
      */
     public function set_value(int $userid, int $contextid, string $key, $value): void;
+
+    /**
+     * The ids of the objects of one kind that the steps of the user's active thread in this context declared as
+     * created, updated or deleted (a skill result's `touched_objects`, Wunderbyte-GmbH/Wunderbyte-GmbH#2898).
+     *
+     * This lets a skill tell the conversation's own work from what was there before. The list says what was
+     * declared, not what still exists: check the objects in the database. It is read from the engine's ledger on
+     * request and is no part of any prompt.
+     *
+     * @param int $userid
+     * @param int $contextid
+     * @param string $type The kind of object as the declaring skill names it ('<component>:<kind>').
+     * @param string $action 'created', 'updated' or 'deleted'.
+     * @return array{ids: int[], complete: bool} complete is false when there is no active thread here or when the
+     *         list may lack entries; a caller then must not conclude that something is NOT the conversation's work
+     */
+    public function get_touched_ids(int $userid, int $contextid, string $type, string $action): array;
 }

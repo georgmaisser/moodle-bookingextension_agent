@@ -70,4 +70,21 @@ class conversation_thread_memory implements thread_memory {
         $thread = $this->store->get_or_create_thread($userid, $contextid);
         $this->store->set_thread_metadata_value((int)$thread->id, $key, $value);
     }
+
+    /**
+     * The ids of the objects of one kind that the steps of the user's active thread declared with one action.
+     *
+     * @param int $userid
+     * @param int $contextid
+     * @param string $type
+     * @param string $action
+     * @return array{ids: int[], complete: bool}
+     */
+    public function get_touched_ids(int $userid, int $contextid, string $type, string $action): array {
+        $thread = $this->store->get_active_thread($userid, $contextid);
+        if (!$thread) {
+            return ['ids' => [], 'complete' => false];
+        }
+        return (new execution_observation_ledger($this->store))->get_touched_ids((int)$thread->id, $type, $action);
+    }
 }
