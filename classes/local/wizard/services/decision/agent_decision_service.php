@@ -44,6 +44,7 @@ use bookingextension_agent\local\wizard\services\language_policy_service;
 use bookingextension_agent\local\wizard\services\localized_string_service;
 use bookingextension_agent\local\wizard\services\preflight_pipeline;
 use bookingextension_agent\local\wizard\services\preview_passthrough;
+use bookingextension_agent\local\wizard\services\proposed_action_preview;
 use bookingextension_agent\local\wizard\services\runtime_context_block_builder;
 use bookingextension_agent\local\wizard\services\queue_transition_service;
 use bookingextension_agent\local\wizard\services\requester_reference;
@@ -122,6 +123,15 @@ class agent_decision_service {
     private pending_queue_command_service $pendingqueuecommandsvc;
 
     /**
+     * The sentence that stands for the staged write in the message of the current step: the model's own, or the fixed
+     * fallback. Kept apart so that the description from the prepared command can take its place (#2907) without
+     * touching what a read-only command of the same step reported before it.
+     *
+     * @var string
+     */
+    private string $confirmsentence = '';
+
+    /**
      * Constructor.
      *
      * @param skill_registry                   $registry
@@ -173,6 +183,7 @@ class agent_decision_service {
     ): array {
         // Context id is provided directly by the caller (context-agnostic decision path).
         // Stale blocked_confirmation items are always expired (no admin toggle).
+        $this->confirmsentence = '';
         $expiredblocked = $this->queuesvc->fail_expired_blocked_items($threadid);
         if ($expiredblocked > 0) {
             $result['issue_codes'] = array_values(array_unique(array_merge(
@@ -826,6 +837,8 @@ class agent_decision_service {
             if ($confirmmessage === '') {
                 $confirmmessage = $this->build_fallback_message($result, $outputlang);
             }
+            // Remembered for handle_preflight, where the description from the prepared command replaces it (#2907).
+            $this->confirmsentence = $confirmmessage;
 
             // The target-context note (WHERE the write happens) is appended later in handle_preflight,
             // once the prepared commands carry their resolved operating_contextid — naming it here from
@@ -875,6 +888,34 @@ class agent_decision_service {
         }
 
         return $result;
+    }
+
+    /**
+     * The message of a confirmation card with the description of the prepared command in place of the sentence that
+     * stood for the write (#2907).
+     *
+     * @param string $message Message of the step so far.
+     * @param array $preparedcommands Preflight-prepared commands of the card.
+     * @param int $threadid Thread whose queue holds the plan, 0 for none.
+     * @return string
+     */
+    private function card_statement(string $message, array $preparedcommands, int $threadid): string {
+        $plan = $threadid > 0 ? $this->queuesvc->plan_step_context($threadid, true) : [];
+        $statement = proposed_action_preview::build_statement(
+            $preparedcommands,
+            $this->registry,
+            count((array)($plan['remaining'] ?? []))
+        );
+        if ($statement === '') {
+            return $message;
+        }
+        $message = trim($message);
+        $sentence = trim($this->confirmsentence);
+        if ($sentence !== '' && $message !== $sentence && str_ends_with($message, $sentence)) {
+            // A read-only command of the same step reported before the write: its report stays.
+            return trim(substr($message, 0, strlen($message) - strlen($sentence))) . "\n\n" . $statement;
+        }
+        return $statement;
     }
 
     /**
@@ -1121,6 +1162,18 @@ class agent_decision_service {
             }
             $result['message'] = $confirmationmessage;
         }
+
+        // What the card says comes from the prepared command, not from the model (#2907). The skill describes its
+        // command (title, rows, summary) and that description takes the place of the sentence the model wrote for
+        // the write: the text beside the buttons cannot promise another action than the one a confirmation runs
+        // (session S9-2, thread 13867: "Ich werde die Option löschen" over a command that set it invisible). A
+        // command no skill describes keeps the sentence. That more steps of a plan follow was something only the
+        // model's sentence said; the queue knows it, so the statement says it from there.
+        // Built in the language of the conversation, so that the names of days and months in its dates are in it too.
+        $result['message'] = $this->with_output_language(
+            $outputlang,
+            fn() => $this->card_statement((string)($result['message'] ?? ''), $preparedcommands, $threadid)
+        );
 
         // Always name WHERE the write will be carried out (target course + id) on the prepared
         // commands, so a mis-resolved course is visible in the confirmation before anything is

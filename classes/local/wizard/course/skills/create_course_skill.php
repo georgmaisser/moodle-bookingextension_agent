@@ -21,6 +21,7 @@ use bookingextension_agent\local\wizard\core\skills\core_skill_base;
 use bookingextension_agent\local\wizard\dto\skill_risk_class;
 use bookingextension_agent\local\wizard\interfaces\queue_identity_provider_interface;
 use bookingextension_agent\local\wizard\interfaces\skill_trigger_provider_interface;
+use bookingextension_agent\local\wizard\services\preview_support;
 use core_course_category;
 use moodle_url;
 
@@ -93,19 +94,21 @@ class create_course_skill extends core_skill_base implements
      * @return array|null
      */
     public function describe_proposed_action(array $input): ?array {
-        $rows = [
-            ['label' => 'Course name', 'value' => (string)($input['fullname'] ?? '')],
-            ['label' => 'Short name', 'value' => (string)($input['shortname'] ?? '')],
-            ['label' => 'Category', 'value' => (string)($input['categoryname'] ?? '')],
-            ['label' => 'Visible', 'value' => empty($input['visible']) ? 'no' : 'yes'],
-        ];
-        $summary = trim((string)($input['summary'] ?? ''));
-        if ($summary !== '') {
-            $rows[] = ['label' => 'Summary', 'value' => $summary];
-        }
+        $lang = preview_support::lang($input);
+        $fullname = (string)($input['fullname'] ?? '');
+        $rows = [];
+        preview_support::push($rows, preview_support::str('previewlabel_coursename', $lang), $fullname);
+        preview_support::push($rows, preview_support::str('previewlabel_shortname', $lang), (string)($input['shortname'] ?? ''));
+        preview_support::push($rows, preview_support::str('previewlabel_category', $lang), (string)($input['categoryname'] ?? ''));
+        preview_support::push(
+            $rows,
+            preview_support::str('previewlabel_visibility', $lang),
+            preview_support::str(empty($input['visible']) ? 'previewvalue_hidden' : 'previewvalue_visible', $lang)
+        );
+        preview_support::push($rows, preview_support::str('previewlabel_coursesummary', $lang), (string)($input['summary'] ?? ''));
 
         return [
-            'title' => 'Create course "' . (string)($input['fullname'] ?? '') . '"',
+            'title' => preview_support::str('previewtitle_createcourse', $lang, $fullname),
             'summary' => '',
             'rows' => $rows,
         ];

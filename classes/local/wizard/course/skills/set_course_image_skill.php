@@ -38,6 +38,7 @@ use bookingextension_agent\local\wizard\services\images\image_http_client;
 use bookingextension_agent\local\wizard\services\images\image_license_policy;
 use bookingextension_agent\local\wizard\services\images\image_search_service;
 use bookingextension_agent\local\wizard\services\images\wikimedia_commons_source;
+use bookingextension_agent\local\wizard\services\preview_support;
 use context;
 use context_course;
 
@@ -81,18 +82,27 @@ class set_course_image_skill extends core_skill_base implements skill_trigger_pr
 
     #[\Override]
     public function describe_proposed_action(array $input): ?array {
-        $rows = [
-            ['label' => 'Course', 'value' => (string)($input['coursefullname'] ?? '')],
-            ['label' => 'Image', 'value' => (string)($input['imagetitle'] ?? '')],
-            ['label' => 'Shows', 'value' => (string)($input['imageshows'] ?? '')],
-            ['label' => 'Credit', 'value' => (string)($input['imagecredit'] ?? '')],
-        ];
+        $lang = preview_support::lang($input);
+        $coursename = (string)($input['coursefullname'] ?? '');
+        $rows = [];
+        preview_support::push($rows, preview_support::str('previewlabel_course', $lang), $coursename);
+        preview_support::push($rows, preview_support::str('previewlabel_image', $lang), (string)($input['imagetitle'] ?? ''));
+        preview_support::push($rows, preview_support::str('previewlabel_imageshows', $lang), (string)($input['imageshows'] ?? ''));
+        preview_support::push(
+            $rows,
+            preview_support::str('previewlabel_imagecredit', $lang),
+            (string)($input['imagecredit'] ?? '')
+        );
         if (!empty($input['replacesimage'])) {
-            $rows[] = ['label' => 'Current course image', 'value' => 'is replaced'];
+            preview_support::push(
+                $rows,
+                preview_support::str('previewlabel_currentimage', $lang),
+                preview_support::str('previewvalue_isreplaced', $lang)
+            );
         }
         return [
-            'title' => 'Set the course image of "' . (string)($input['coursefullname'] ?? '') . '"',
-            'summary' => 'The image is copied into the course and its credit is added at the end of the course summary.',
+            'title' => preview_support::str('previewtitle_setcourseimage', $lang, $coursename),
+            'summary' => preview_support::str('previewsummary_setcourseimage', $lang),
             'rows' => $rows,
         ];
     }

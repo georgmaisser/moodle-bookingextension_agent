@@ -62,6 +62,59 @@ class proposed_action_preview {
      * @return string JSON-encoded descriptor, or '' when there is nothing to show.
      */
     public static function build_preview_json(array $commands, skill_registry $registry, int $followupcount = 0): string {
+        $actions = self::describe_actions($commands, $registry, $followupcount);
+        if (empty($actions)) {
+            return '';
+        }
+        $encoded = json_encode(['type' => 'proposed_action', 'payload' => ['actions' => $actions]]);
+        return is_string($encoded) ? $encoded : '';
+    }
+
+    /**
+     * The statement of a confirmation card as text, from the same descriptions as the preview (#2907).
+     *
+     * Per described command: its title, one line per row ("- label: value") and its summary. This is what the card
+     * says beside its buttons, in place of a sentence of the model: it is built from the prepared command, so it
+     * cannot name another action than the one a confirmation runs. Empty when no skill describes its command; the
+     * caller then keeps the text it has.
+     *
+     * @param mixed[] $commands Proposed commands (each: {skill, input, …}).
+     * @param skill_registry $registry
+     * @param int $followupcount Series steps that follow AFTER the staged command(s).
+     * @return string
+     */
+    public static function build_statement(array $commands, skill_registry $registry, int $followupcount = 0): string {
+        $blocks = [];
+        foreach (self::describe_actions($commands, $registry, $followupcount) as $action) {
+            $lines = [];
+            if ($action['title'] !== '') {
+                $lines[] = $action['title'];
+            }
+            foreach ($action['rows'] as $row) {
+                // One row is one line: a line break inside a value would end the list item.
+                $label = trim((string)preg_replace('/\s*\R\s*/u', ' ', $row['label']));
+                $value = trim((string)preg_replace('/\s*\R\s*/u', ' ', $row['value']));
+                $lines[] = '- ' . ($label !== '' && $value !== '' ? $label . ': ' . $value : $label . $value);
+            }
+            if ($action['summary'] !== '') {
+                $lines[] = $action['summary'];
+            }
+            $blocks[] = implode("\n", $lines);
+        }
+        return implode("\n\n", $blocks);
+    }
+
+    /**
+     * The described actions of a set of proposed commands: for each command the description its skill gives.
+     *
+     * Best-effort: a skill that cannot be resolved or whose descriptor throws is skipped, never fatal.
+     *
+     * @param mixed[] $commands Proposed commands (each: {skill, input, …}).
+     * @param skill_registry $registry
+     * @param int $followupcount Series steps that follow AFTER the staged command(s).
+     * @return array[] Each {skill, title, summary, rows}; empty when there is nothing to show.
+     */
+    private static function describe_actions(array $commands, skill_registry $registry, int $followupcount): array {
         $actions = [];
         foreach ($commands as $command) {
             if (!is_array($command)) {
@@ -102,7 +155,7 @@ class proposed_action_preview {
         }
 
         if (empty($actions)) {
-            return '';
+            return [];
         }
 
         // One confirmation executes exactly one step: number the cards and say so.
@@ -131,8 +184,7 @@ class proposed_action_preview {
             $actions[0]['summary'] = trim($note . ' ' . (string)$actions[0]['summary']);
         }
 
-        $encoded = json_encode(['type' => 'proposed_action', 'payload' => ['actions' => $actions]]);
-        return is_string($encoded) ? $encoded : '';
+        return $actions;
     }
 
     /**

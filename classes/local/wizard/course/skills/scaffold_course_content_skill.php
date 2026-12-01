@@ -27,6 +27,7 @@ use bookingextension_agent\local\wizard\services\activities\module_form_contract
 use bookingextension_agent\local\wizard\services\activities\quiz_question_service;
 use bookingextension_agent\local\wizard\services\course\course_content_generation_service;
 use bookingextension_agent\local\wizard\services\localized_string_service;
+use bookingextension_agent\local\wizard\services\preview_support;
 use context;
 use context_course;
 use moodle_url;
@@ -113,22 +114,38 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
      * @return array|null
      */
     public function describe_proposed_action(array $input): ?array {
+        $lang = preview_support::lang($input);
         $chapters = (int)($input['chapters'] ?? self::DEFAULT_CHAPTERS);
-        $rows = [
-            ['label' => 'Course', 'value' => (string)($input['coursefullname'] ?? '')],
-            ['label' => 'Topic', 'value' => (string)($input['topic'] ?? '')],
-            ['label' => 'Structure', 'value' => 'Welcome section, ' . $chapters
-                . ' chapter page(s), closing section'],
-            ['label' => 'Practice quizzes', 'value' => empty($input['practicequizzes']) ? 'no' : 'yes (per chapter)'],
-            ['label' => 'Final quiz', 'value' => empty($input['finalquiz']) ? 'no' : 'yes (graded)'],
-        ];
+        $coursename = (string)($input['coursefullname'] ?? '');
+        $no = preview_support::str('no', $lang, null, 'core');
+        $rows = [];
+        preview_support::push($rows, preview_support::str('previewlabel_course', $lang), $coursename);
+        preview_support::push($rows, preview_support::str('previewlabel_topic', $lang), (string)($input['topic'] ?? ''));
+        preview_support::push(
+            $rows,
+            preview_support::str('previewlabel_structure', $lang),
+            preview_support::str('previewvalue_scaffoldstructure', $lang, $chapters)
+        );
+        preview_support::push(
+            $rows,
+            preview_support::str('previewlabel_practicequizzes', $lang),
+            empty($input['practicequizzes']) ? $no : preview_support::str('previewvalue_perchapter', $lang)
+        );
+        preview_support::push(
+            $rows,
+            preview_support::str('previewlabel_finalquiz', $lang),
+            empty($input['finalquiz']) ? $no : preview_support::str('previewvalue_graded', $lang)
+        );
         if (\bookingextension_agent\local\wizard\services\llm\llm_call_service::content_model_enabled()) {
-            $rows[] = ['label' => 'Content model', 'value' => 'enhanced (second model)'];
+            preview_support::push(
+                $rows,
+                preview_support::str('previewlabel_contentmodel', $lang),
+                preview_support::str('previewvalue_contentmodel', $lang)
+            );
         }
         // The course already holds content this conversation created: the card says what happens to it.
         $existing = (string)($input['existingcontent'] ?? '');
         if ($existing === 'replace' || $existing === 'keep') {
-            $lang = trim((string)($input['outputlang'] ?? ''));
             $names = array_values(array_map('strval', (array)($input['existingnames'] ?? [])));
             $rows[] = [
                 'label' => localized_string_service::get('agent_scaffold_existing_label', 'bookingextension_agent', null, $lang),
@@ -142,8 +159,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
         }
 
         return [
-            'title' => 'Generate course content for "' . (string)($input['coursefullname'] ?? '') . '"',
-            'summary' => 'The texts are AI-generated when you confirm; the structure above is fixed.',
+            'title' => preview_support::str('previewtitle_scaffoldcourse', $lang, $coursename),
+            'summary' => preview_support::str('previewsummary_scaffoldcourse', $lang),
             'rows' => $rows,
         ];
     }
