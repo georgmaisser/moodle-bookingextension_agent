@@ -46,18 +46,6 @@ use bookingextension_agent\local\wizard\services\security\authorization_service;
  * Owns only high-level runtime orchestration.
  */
 class agent_runtime {
-    /** @var int How many groups of choices an open clarification keeps at most. */
-    private const PENDING_CHOICE_GROUPS = 2;
-
-    /** @var int How many choices of a group an open clarification keeps at most. */
-    private const PENDING_CHOICES_PER_GROUP = 12;
-
-    /** @var int How many characters of a choice's label an open clarification keeps. */
-    private const PENDING_CHOICE_LABEL_CHARS = 120;
-
-    /** @var int Up to which length (as JSON) the parameters of the attempted command are kept. */
-    private const PENDING_ATTEMPT_CHARS = 1500;
-
     /**
      * Maximum agent loop steps per run_loop frame before bailing out.
      *
@@ -657,70 +645,11 @@ class agent_runtime {
             }
             $attempted = [$selected];
         }
-        $record = [
+        $this->store->set_thread_metadata_value($threadid, 'clarification_pending_action', json_encode([
             'skill' => (string)$attempted[0],
             'issue_codes' => array_values(array_map('strval', (array)($result['issue_codes'] ?? []))),
             'question' => \core_text::substr(trim((string)($result['message'] ?? '')), 0, 300),
-        ];
-        if (runtime_feature_flags::is_enabled(runtime_feature_flags::PENDING_CLARIFICATION_DETAILS)) {
-            $record += self::pending_clarification_details($result, $record['skill']);
-        }
-        $this->store->set_thread_metadata_value($threadid, 'clarification_pending_action', json_encode($record));
-    }
-
-    /**
-     * What an open clarification keeps beyond its question (stage 3 of Wunderbyte-GmbH/Wunderbyte-GmbH#2898): the
-     * choices the skill offered, as values, and the parameters of the command the question was about.
-     *
-     * Praxissuite rows B6 and B7: the answer to "this exists already (id=2225)" was read as a search text and hit
-     * another option, and details of the first sentence were gone after a question. Both are engine state at the
-     * moment of the question - the candidates of the preflight issue and the constructed command - and were kept
-     * as the text of the question only. Bounded in size; it lives as long as the clarification is open and is
-     * cleared with it.
-     *
-     * @param array $result The turn's result.
-     * @param string $skill The skill the clarification is about.
-     * @return array{choices?: array[], attempted_input?: array}
-     */
-    private static function pending_clarification_details(array $result, string $skill): array {
-        $details = [];
-        $choices = [];
-        foreach (array_slice((array)($result['offered_choices'] ?? []), 0, self::PENDING_CHOICE_GROUPS) as $group) {
-            $candidates = [];
-            $offered = is_array($group) ? array_values(array_filter((array)($group['candidates'] ?? []), 'is_array')) : [];
-            foreach (array_slice($offered, 0, self::PENDING_CHOICES_PER_GROUP) as $candidate) {
-                $id = $candidate['id'] ?? null;
-                $label = $candidate['label'] ?? ($candidate['name'] ?? '');
-                if (!is_scalar($id) || (string)$id === '') {
-                    continue;
-                }
-                $label = trim(is_scalar($label) ? (string)$label : '');
-                $candidates[] = [
-                    'id' => (string)$id,
-                    'label' => \core_text::substr($label, 0, self::PENDING_CHOICE_LABEL_CHARS),
-                ];
-            }
-            if (!empty($candidates)) {
-                $choices[] = ['field' => trim((string)($group['field'] ?? '')), 'candidates' => $candidates];
-            }
-        }
-        if (!empty($choices)) {
-            $details['choices'] = $choices;
-        }
-
-        foreach ((array)($result['planner_result']['parameter_construction']['commands'] ?? []) as $command) {
-            if (!is_array($command) || trim((string)($command['skill'] ?? '')) !== $skill) {
-                continue;
-            }
-            $input = is_array($command['input'] ?? null) ? (array)$command['input'] : [];
-            $json = json_encode($input, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            if (!empty($input) && is_string($json) && \core_text::strlen($json) <= self::PENDING_ATTEMPT_CHARS) {
-                $details['attempted_input'] = $input;
-            }
-            break;
-        }
-
-        return $details;
+        ]));
     }
 
     /**
