@@ -372,7 +372,12 @@ class agent_decision_service {
                 $context = null;
             }
             if ($context) {
-                $labels[$operatingcontextid] = $this->describe_target_context($context, $outputlang);
+                // The note names the place the skill is carried out at. A skill that declares a broader level than the
+                // context its command carries is run there by the executor (create_course: the site, wherever the
+                // chat is open). Praxissuite K2-d: on a course page the card of a new course said "wird ausgeführt
+                // in: Kurs Winter School 2026", and the right card was discarded for it.
+                $context = $this->context_at_skill_level($context, (string)($command['skill'] ?? ''));
+                $labels[(int)$context->id] = $this->describe_target_context($context, $outputlang);
             }
         }
 
@@ -385,6 +390,34 @@ class agent_decision_service {
         }
 
         return $note;
+    }
+
+    /**
+     * The context a skill is carried out at, seen from the context its command carries.
+     *
+     * A skill declares the level it needs (base_skill::get_required_context_level()); the executor resolves the nearest
+     * ancestor of that level before it runs the skill. This is the same walk for the note of the card: a context that
+     * is at or above the level stays, a narrower one gives way to its ancestor.
+     *
+     * @param  \context $context   The context the command carries (or the context of the chat).
+     * @param  string   $skillname The skill of the command.
+     * @return \context
+     */
+    private function context_at_skill_level(\context $context, string $skillname): \context {
+        $skill = $skillname !== '' ? $this->registry->get_skill($skillname) : null;
+        if ($skill === null || !method_exists($skill, 'get_required_context_level')) {
+            return $context;
+        }
+        $level = (int)$skill->get_required_context_level();
+        if ($level <= 0 || (int)$context->contextlevel <= $level) {
+            return $context;
+        }
+        foreach ($context->get_parent_contexts(false) as $parent) {
+            if ((int)$parent->contextlevel === $level) {
+                return $parent;
+            }
+        }
+        return $context;
     }
 
     /**
@@ -440,7 +473,7 @@ class agent_decision_service {
         // site instead of "User: Admin User", which is doubly wrong: a user profile is not where the
         // write lands (thread 591, create_course ran in the admin's CONTEXT_USER). The actual target
         // (the course category) is named by the P7 proposed-data block, not this location note.
-        if ($context instanceof \context_user || $context instanceof \context_block) {
+        if ($context instanceof \context_user || $context instanceof \context_block || $context instanceof \context_system) {
             return $this->localized('agent_confirm_target_site', null, $outputlang);
         }
         return $context->get_context_name();
