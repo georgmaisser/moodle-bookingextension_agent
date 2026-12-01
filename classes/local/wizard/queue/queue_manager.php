@@ -1074,6 +1074,52 @@ class queue_manager {
     }
 
     /**
+     * Skip the planned placeholders whose intent a skill's run already settled.
+     *
+     * A skill can do more than its own step: a course scaffold with a graded final quiz also does the "add a quiz"
+     * step the selector planned beside it. Left planned, that placeholder is realized in the next turn and the
+     * course gets a second quiz (night run m9 of 01.12.2026, K1-c and K3-a). The skill names the steps it settled as
+     * patterns (`settles_planned_steps` in its result); matching planned placeholders are set to skipped, so no
+     * turn realizes them and the plan no longer lists them. Placeholders in other states are never touched.
+     *
+     * @param int $threadid
+     * @param string[] $patterns Regular expressions matched against the placeholder intent.
+     * @param string $settledby Name of the skill whose run settled the step.
+     * @return string[] Queue item ids of the skipped placeholders.
+     */
+    public function skip_planned_placeholders_matching(int $threadid, array $patterns, string $settledby): array {
+        $patterns = array_values(array_filter(array_map('strval', $patterns), static fn(string $p): bool => $p !== ''));
+        if ($threadid <= 0 || $patterns === []) {
+            return [];
+        }
+        $items = $this->get_queue_items($threadid);
+        $skipped = [];
+        $now = time();
+        foreach ($items as $index => $item) {
+            if (
+                (string)($item['skill'] ?? '') !== '__placeholder__'
+                || !queue_status_policy::is_planned_status((string)($item['status'] ?? ''))
+            ) {
+                continue;
+            }
+            $intent = trim((string)($item['input']['intent'] ?? ''));
+            foreach ($patterns as $pattern) {
+                if ($intent !== '' && @preg_match($pattern, $intent) === 1) {
+                    $items[$index]['status'] = queue_status_policy::skipped_status();
+                    $items[$index]['settled_by'] = $settledby;
+                    $items[$index]['updated_at'] = $now;
+                    $skipped[] = (string)($item['queue_item_id'] ?? '');
+                    break;
+                }
+            }
+        }
+        if ($skipped !== []) {
+            $this->save_queue_items($threadid, $items);
+        }
+        return $skipped;
+    }
+
+    /**
      * Return intent strings of all remaining planned placeholders.
      *
      * Used to inject pending steps into the selector prompt context.

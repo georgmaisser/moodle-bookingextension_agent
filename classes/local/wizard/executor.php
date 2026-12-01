@@ -28,6 +28,7 @@ use context_module;
 use core\context;
 use bookingextension_agent\local\wizard\interfaces\agent_executor;
 use bookingextension_agent\local\wizard\privacy_anonymizer;
+use bookingextension_agent\local\wizard\queue\queue_manager;
 use bookingextension_agent\local\wizard\services\discovery\skill_discovery_service;
 use bookingextension_agent\local\wizard\services\introspection\skill_introspection_service;
 use bookingextension_agent\local\wizard\services\preflight_execution_gate;
@@ -378,6 +379,19 @@ class executor implements agent_executor {
                 // Keep normalized executed input in loop results so follow-up planner turns
                 // can deterministically avoid repeating already completed commands.
                 $result['executed_input'] = $this->build_safe_executed_input($skillname, $input);
+            }
+            if (is_array($result)) {
+                // A step of the plan this run already did (a scaffold with its final quiz and a planned "add quiz"
+                // step): the skill names it, its planned placeholder is skipped, no later turn does it again.
+                $settles = $result['settles_planned_steps'] ?? [];
+                unset($result['settles_planned_steps']);
+                if ($threadid > 0 && is_array($settles) && $settles !== [] && (string)($result['status'] ?? '') === 'executed') {
+                    (new queue_manager($this->store))->skip_planned_placeholders_matching(
+                        $threadid,
+                        array_map('strval', $settles),
+                        (string)$skillname
+                    );
+                }
             }
             if (
                 !empty($result['previewoptionids'])

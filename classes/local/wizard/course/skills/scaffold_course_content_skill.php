@@ -61,6 +61,12 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
     /** Default number of content chapters. */
     private const DEFAULT_CHAPTERS = 4;
 
+    /**
+     * @var string The planned step a run with a graded final quiz already did: "add_quiz", "course.add_quiz",
+     * "add a quiz with five questions", "create a quiz with 5 questions" (the intents the selector writes).
+     */
+    public const PLANNED_QUIZ_STEP = '/^\s*(course\.)?add_quiz|^\s*(add|create)\s+(a\s+)?(final\s+|graded\s+)?quiz\b/i';
+
     /** @var string Thread metadata key (plus the course id) for the structure of this conversation's last run. */
     private const STRUCTURE_KEY = 'scaffold_structure_';
 
@@ -697,6 +703,8 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
                 [['type' => 'core:course_module', 'action' => 'created', 'ids' => $createdcmids]],
                 empty($removedcmids) ? [] : [['type' => 'core:course_module', 'action' => 'deleted', 'ids' => $removedcmids]]
             ),
+            // The final quiz is done here: a planned separate quiz step is skipped by the executor.
+            'settles_planned_steps' => $finalquizcount > 0 ? [self::PLANNED_QUIZ_STEP] : [],
         ];
     }
 
