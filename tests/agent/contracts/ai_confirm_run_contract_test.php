@@ -356,9 +356,11 @@ final class ai_confirm_run_contract_test extends abstract_agent_testcase {
         $message = (string)($result['message'] ?? '');
         $messagetext = trim(strtolower(strip_tags($message)));
         $this->assertTrue(
+            // The card says what ITS confirmation runs, from the prepared command (#2907, #2762); until
+            // 03.12.2026 it carried the executor's line about the step before.
             str_contains($messagetext, 'booking option')
-                && (str_contains($messagetext, 'created') || str_contains($messagetext, 'creating')),
-            'Follow-up confirmation message should describe the executed create-option step. Message: ' . $message
+                && str_contains($messagetext, 'follow-up contract option 2'),
+            'Follow-up confirmation message should describe the create-option step it runs. Message: ' . $message
         );
 
         $pendingintent = $store->get_pending_intent($threadid);

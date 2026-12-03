@@ -94,6 +94,9 @@ final class requester_person_field_test extends abstract_agent_testcase {
             'teacherquery' => $teacherquery,
             'optiondates' => $dates,
             'optiondatesmode' => 'replace',
+            // The recorded command keeps its five sessions in one option: without this word the skill first asks
+            // whether they are five options (Wunderbyte-GmbH#2762), and these tests are about the trainer.
+            'override' => ['all_sessions'],
         ];
     }
 

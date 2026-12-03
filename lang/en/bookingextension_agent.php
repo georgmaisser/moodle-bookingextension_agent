@@ -541,6 +541,7 @@ $string['ai_list_actions_unavailable_moodle_version'] = 'This function needs Moo
 $string['ai_list_actions_unavailable_runtime_disabled'] = 'The AI skill runtime is disabled on this platform.';
 $string['ai_list_actions_unavailable_unknown'] = 'The skill cannot be executed right now.';
 $string['ai_list_actions_unavailable_version_unsupported'] = 'The skill version is not supported by this installation.';
+$string['ai_listed_commands_already_done'] = 'Already there and left as it is: {$a}.';
 $string['ai_lookup_detected_blocked_mutation'] = 'I understood your message as a lookup/list request, so I did not prepare an update. Please tell me what exactly you want to search.';
 $string['ai_next_step_intent_default'] = 'I will now summarize the available findings.';
 $string['ai_no_commands'] = 'No commands to execute.';

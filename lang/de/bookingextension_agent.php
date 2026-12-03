@@ -523,6 +523,7 @@ $string['ai_list_actions_unavailable_moodle_version'] = 'Diese Funktion benötig
 $string['ai_list_actions_unavailable_runtime_disabled'] = 'Die KI-Skill-Laufzeitumgebung ist auf dieser Plattform deaktiviert.';
 $string['ai_list_actions_unavailable_unknown'] = 'Der Skill kann derzeit nicht ausgeführt werden.';
 $string['ai_list_actions_unavailable_version_unsupported'] = 'Die Skill-Version wird von dieser Installation nicht unterstützt.';
+$string['ai_listed_commands_already_done'] = 'Bereits vorhanden und unverändert: {$a}.';
 $string['ai_lookup_detected_blocked_mutation'] = 'Ich habe Ihre Nachricht als Such-/Listenanfrage verstanden und deshalb keine Aenderung vorbereitet. Bitte sagen Sie, was ich genau suchen soll.';
 $string['ai_next_step_intent_default'] = 'Ich werde als Nächstes die verfügbaren Ergebnisse zusammenfassen.';
 $string['ai_no_commands'] = 'Keine Befehle zum Ausführen.';

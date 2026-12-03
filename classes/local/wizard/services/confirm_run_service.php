@@ -331,9 +331,22 @@ class confirm_run_service {
 
             $previewjson = $this->resolve_and_accumulate_preview_json($threadid, $results, $contextid, $userid);
             $nextmutatingqueueitem = $this->find_next_mutating_queue_item($queuesvc, $threadid, $activequeueitemid);
-            $shouldcontinue = $this->should_continue_with_runtime_loop($rawresults)
+            // The confirmed step was one of a series of real commands that the same card listed, and the next of
+            // them stands ready (preflighted, its dependencies succeeded): it is offered as it is. The planner
+            // has nothing to add to a command whose values are fixed; asked in between, it planned the rest of
+            // the series a second time and built a step that existed already (Wunderbyte-GmbH#2762, thread
+            // 16516). A failed step still goes to the planner.
+            $nextseriesqueueitem = $this->should_continue_with_runtime_loop($rawresults)
+                ? null
+                : $this->find_next_confirmed_intent_queue_item(
+                    $queuesvc,
+                    $threadid,
+                    $confirmedintentitemids,
+                    $activequeueitemid
+                );
+            $shouldcontinue = !is_array($nextseriesqueueitem) && ($this->should_continue_with_runtime_loop($rawresults)
                 || is_array($nextmutatingqueueitem)
-                || $queuesvc->has_planned_placeholders($threadid);
+                || $queuesvc->has_planned_placeholders($threadid));
             $usedterminalfinalizer = false;
 
             $runtime = agent_runtime::create_default($this->registry, $this->store, $this->authz);
@@ -445,7 +458,32 @@ class confirm_run_service {
                     // Steps that follow AFTER the restaged one — the preview names them.
                     $finalresult['series_remaining'] = max(0, count($followupids) - 1);
                     if ($this->has_successful_execution_results($results)) {
-                        $finalresult['message'] = (string)($feedback['message'] ?? $finalresult['message'] ?? '');
+                        // The card of the next step says what its confirmation runs, built from the prepared command
+                        // like every other card (#2907). The executor's line about the step before is the fallback
+                        // for a skill that does not describe its command.
+                        // Written in the language the command carries (the one of the conversation): the request
+                        // that confirms a card runs in the language of the user's interface, and dates then came
+                        // out as "Tuesday, 8. December" in a German conversation.
+                        $cardlang = trim((string)(((array)($nextcommand['input'] ?? []))['outputlang'] ?? ''));
+                        $requestlang = current_language();
+                        $switchlang = $cardlang !== '' && $cardlang !== $requestlang;
+                        if ($switchlang) {
+                            force_current_language($cardlang);
+                        }
+                        try {
+                            $statement = proposed_action_preview::build_statement(
+                                [$nextcommand],
+                                $this->registry,
+                                max(0, count($followupids) - 1)
+                            );
+                        } finally {
+                            if ($switchlang) {
+                                force_current_language($requestlang);
+                            }
+                        }
+                        $finalresult['message'] = $statement !== ''
+                            ? $statement
+                            : (string)($feedback['message'] ?? $finalresult['message'] ?? '');
                         $finalresult['issue_codes'] = [];
                         $finalresult['errors'] = [];
                     }

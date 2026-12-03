@@ -131,6 +131,9 @@ class agent_decision_service {
      */
     private string $confirmsentence = '';
 
+    /** @var string Line of the card that names the listed commands left out because their work exists already. */
+    private string $alreadydonenote = '';
+
     /**
      * Constructor.
      *
@@ -184,6 +187,7 @@ class agent_decision_service {
         // Context id is provided directly by the caller (context-agnostic decision path).
         // Stale blocked_confirmation items are always expired (no admin toggle).
         $this->confirmsentence = '';
+        $this->alreadydonenote = '';
         $expiredblocked = $this->queuesvc->fail_expired_blocked_items($threadid);
         if ($expiredblocked > 0) {
             $result['issue_codes'] = array_values(array_unique(array_merge(
@@ -677,7 +681,9 @@ class agent_decision_service {
 
         $split = $this->split_commands_by_mutability($commands);
         $readonlycommands = $split['readonly'];
-        $mutatingcommands = $split['mutating'];
+        // Of several commands of one skill, those whose work exists already are not staged; the card names them
+        // (Wunderbyte-GmbH#2762: a whole series asked for while three of its five options exist).
+        $mutatingcommands = $this->without_commands_already_done($split['mutating'], $contextid, $userid, $outputlang);
         $readonlyqueueids = [];
         $mutatingqueueids = [];
         $readonlyexecution = null;
@@ -697,7 +703,19 @@ class agent_decision_service {
         // initial step that created the plan (first turn).
         $hadplaceholders = $this->queuesvc->has_planned_placeholders($threadid);
         $plannedsteps = (array)($result['planned_steps'] ?? []);
-        if (!empty($plannedsteps) && !$hadplaceholders) {
+        // The construction can bring the steps of a plan as real commands: one answer with several commands of the
+        // selected skill, each with its values, which the queue chains and offers one card after the other. The
+        // selector's planned steps for the same work are then not staged as placeholders as well: a placeholder
+        // carries an intent only, and the planner would derive each step a second time (thread 554).
+        $stageplaceholders = !empty($plannedsteps) && !$hadplaceholders;
+        if (
+            $stageplaceholders
+            && count($mutatingcommands) >= 2
+            && count($plannedsteps) <= count($mutatingcommands)
+        ) {
+            $stageplaceholders = false;
+        }
+        if ($stageplaceholders) {
             foreach ($plannedsteps as $plannedstep) {
                 $intent = trim((string)($plannedstep['intent'] ?? $plannedstep));
                 if ($intent !== '') {
@@ -924,6 +942,69 @@ class agent_decision_service {
     }
 
     /**
+     * The mutating commands without those whose work exists already (Wunderbyte-GmbH#2762).
+     *
+     * Only where at least two commands of the same skill came together (a list the interpreter turned into
+     * commands, or several commands of one answer) and the skill can tell (listed_commands_already_done(),
+     * optional): the commands it names are left out, as long as at least one of that skill remains, and their
+     * labels become a line of the card. A single command, a skill without the method or an error leaves
+     * everything as it is, so the question of the single command still comes.
+     *
+     * @param array $commands Mutating commands of the turn.
+     * @param int $contextid
+     * @param int $userid
+     * @param string $outputlang
+     * @return array The commands to stage.
+     */
+    private function without_commands_already_done(array $commands, int $contextid, int $userid, string $outputlang): array {
+        $commands = array_values($commands);
+        $byskill = [];
+        foreach ($commands as $index => $command) {
+            if (is_array($command)) {
+                $byskill[(string)($command['skill'] ?? '')][] = $index;
+            }
+        }
+        $drop = [];
+        $labels = [];
+        foreach ($byskill as $skillname => $indexes) {
+            $skill = count($indexes) >= 2 ? $this->registry->get_skill((string)$skillname) : null;
+            if ($skill === null || !method_exists($skill, 'listed_commands_already_done')) {
+                continue;
+            }
+            $inputs = [];
+            foreach ($indexes as $index) {
+                $inputs[] = is_array($commands[$index]['input'] ?? null) ? (array)$commands[$index]['input'] : [];
+            }
+            try {
+                $done = (array)$skill->listed_commands_already_done($inputs, $contextid, $userid);
+            } catch (\Throwable $e) {
+                $done = [];
+            }
+            $done = array_intersect_key($done, $inputs);
+            if (empty($done) || count($done) >= count($indexes)) {
+                continue;
+            }
+            foreach ($done as $position => $label) {
+                $drop[$indexes[(int)$position]] = true;
+                $labels[] = trim((string)$label);
+            }
+        }
+        if (empty($drop)) {
+            return $commands;
+        }
+        $labels = array_values(array_unique(array_filter($labels, static fn(string $label): bool => $label !== '')));
+        if (!empty($labels)) {
+            $this->alreadydonenote = localized_string_service::get(
+                'ai_listed_commands_already_done',
+                'bookingextension_agent',
+                implode(', ', $labels),
+                $outputlang
+            );
+        }
+        return array_values(array_diff_key($commands, $drop));
+    }
+
+    /**
      * The message of a confirmation card with the description of the prepared command in place of the sentence that
      * stood for the write (#2907).
      *
@@ -941,6 +1022,9 @@ class agent_decision_service {
         );
         if ($statement === '') {
             return $message;
+        }
+        if ($this->alreadydonenote !== '') {
+            $statement .= "\n\n" . $this->alreadydonenote;
         }
         $message = trim($message);
         $sentence = trim($this->confirmsentence);

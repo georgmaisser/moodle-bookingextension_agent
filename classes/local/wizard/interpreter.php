@@ -1064,6 +1064,44 @@ class interpreter implements agent_interpreter {
     }
 
     /**
+     * One command per piece of work for a command that lists several (Wunderbyte-GmbH#2762).
+     *
+     * A skill can read a list in its input as so many commands of its own ({@see expand_command_input()} on
+     * the skill, optional; create_option does it for a series of separately bookable events). The commands
+     * take the place of the listing one before validation: each is checked, staged and confirmed on its own, and
+     * the queue chains them. A skill without the method, an empty answer or an error leaves the command as it is.
+     *
+     * @param array $commands
+     * @return array
+     */
+    private function expand_listing_commands(array $commands): array {
+        $expanded = [];
+        foreach ($commands as $command) {
+            $inputs = [];
+            $skill = is_array($command) ? $this->registry->get_skill((string)($command['skill'] ?? '')) : null;
+            if ($skill !== null && method_exists($skill, 'expand_command_input')) {
+                try {
+                    $inputs = (array)$skill->expand_command_input($this->extract_command_input((array)$command));
+                } catch (\Throwable $e) {
+                    $inputs = [];
+                }
+            }
+            $inputs = array_values(array_filter($inputs, 'is_array'));
+            if (empty($inputs)) {
+                $expanded[] = $command;
+                continue;
+            }
+            foreach ($inputs as $input) {
+                $one = $command;
+                $one['input'] = $input;
+                unset($one['parameters']);
+                $expanded[] = $one;
+            }
+        }
+        return $expanded;
+    }
+
+    /**
      * Extract command input while tolerating common wrapper keys from LLM output.
      *
      * @param array $payload
@@ -1143,12 +1181,79 @@ class interpreter implements agent_interpreter {
                     return $data;
                 }
             }
+            // Salvage a missing closing bracket: after a long list the model closed the parameters and the
+            // commands array but not the command between them (thread 16530, four attempts in a row, every
+            // value right). Runs ONLY after a failed parse and changes no value.
+            $balanced = $this->balance_json_brackets(is_string($healed) ? $healed : $candidate);
+            if ($balanced !== null) {
+                $data = json_decode($balanced, true);
+                if (json_last_error() === JSON_ERROR_NONE && is_array($data)) {
+                    return $data;
+                }
+            }
             $this->lastparseissuecode = 'CONTRACT_PARSE_ERROR';
             $this->lastparseinputexcerpt = $this->truncate_parse_excerpt($candidate);
             return null;
         }
 
         return $data;
+    }
+
+    /**
+     * A JSON text with its missing closing brackets put in, or null when nothing is missing.
+     *
+     * Outside of strings every closing bracket first closes what is still open inside the bracket it belongs
+     * to, and the end closes what is left open. A closing bracket without an opening one or an unfinished
+     * string is not repaired. No value is changed, only brackets are added.
+     *
+     * @param string $json
+     * @return string|null
+     */
+    private function balance_json_brackets(string $json): ?string {
+        $out = '';
+        $stack = [];
+        $instring = false;
+        $escaped = false;
+        $changed = false;
+        $length = strlen($json);
+        for ($i = 0; $i < $length; $i++) {
+            $char = $json[$i];
+            if ($instring) {
+                $out .= $char;
+                if ($escaped) {
+                    $escaped = false;
+                } else if ($char === '\\') {
+                    $escaped = true;
+                } else if ($char === '"') {
+                    $instring = false;
+                }
+                continue;
+            }
+            if ($char === '"') {
+                $instring = true;
+            } else if ($char === '{' || $char === '[') {
+                $stack[] = $char;
+            } else if ($char === '}' || $char === ']') {
+                $opener = $char === '}' ? '{' : '[';
+                while (!empty($stack) && end($stack) !== $opener) {
+                    $out .= array_pop($stack) === '{' ? '}' : ']';
+                    $changed = true;
+                }
+                if (empty($stack)) {
+                    return null;
+                }
+                array_pop($stack);
+            }
+            $out .= $char;
+        }
+        if ($instring) {
+            return null;
+        }
+        while (!empty($stack)) {
+            $out .= array_pop($stack) === '{' ? '}' : ']';
+            $changed = true;
+        }
+        return $changed ? $out : null;
     }
 
     /**
@@ -1247,6 +1352,10 @@ class interpreter implements agent_interpreter {
         $constructor = new parameter_constructor($this->registry);
         $validator = new parameter_contract_validator();
         $seencommandsigs = [];
+
+        // A command that lists several pieces of work of its skill becomes one command per piece, and each is
+        // validated on its own (Wunderbyte-GmbH#2762).
+        $commands = $this->expand_listing_commands($commands);
 
         foreach ($commands as $cmd) {
             $commandnumber++;
