@@ -26,6 +26,7 @@ declare(strict_types=1);
 
 namespace bookingextension_agent\local\wizard\services\decision;
 
+use bookingextension_agent\local\wizard\services\clarification_answer_service;
 use bookingextension_agent\local\wizard\services\llm\llm_call_service;
 use core_text;
 use bookingextension_agent\local\wizard\dto\skill_risk_class;
@@ -1682,6 +1683,21 @@ class agent_decision_service {
         if (!empty($offeredchoices)) {
             $clarification['offered_choices'] = $offeredchoices;
             $clarification['issue_codes'] = array_values(array_unique(array_merge($issuecodes, [self::CHOICES_OFFERED_CODE])));
+        }
+        // A question only the user can answer by picking one of a list keeps its command for the answer
+        // (clarification_answer_service). The command is kept as the planner built it: the output language is the
+        // engine's own addition and is added again when the command continues.
+        $userchoice = clarification_answer_service::choice_from_issues(
+            $clarificationissues,
+            array_map(static function ($command) {
+                if (is_array($command) && is_array($command['input'] ?? null)) {
+                    unset($command['input']['outputlang']);
+                }
+                return $command;
+            }, $readonlycommands)
+        );
+        if ($userchoice !== null) {
+            $clarification[clarification_answer_service::RESULT_KEY] = $userchoice;
         }
 
         return [

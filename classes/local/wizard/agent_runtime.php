@@ -31,6 +31,7 @@ use bookingextension_agent\local\wizard\config\runtime_feature_flags;
 use bookingextension_agent\local\wizard\dto\skill_risk_class;
 use bookingextension_agent\local\wizard\services\decision\agent_decision_service;
 use bookingextension_agent\local\wizard\services\attempt_budget_dto;
+use bookingextension_agent\local\wizard\services\clarification_answer_service;
 use bookingextension_agent\local\wizard\services\finalization_classifier;
 use bookingextension_agent\local\wizard\services\finalization_template_service;
 use bookingextension_agent\local\wizard\services\language_policy_service;
@@ -194,6 +195,9 @@ class agent_runtime {
     /** @var language_policy_service */
     private language_policy_service $languagepolicy;
 
+    /** @var clarification_answer_service */
+    private clarification_answer_service $clarificationanswer;
+
     /** @var finalization_classifier */
     private finalization_classifier $finalizationclassifier;
 
@@ -230,6 +234,7 @@ class agent_runtime {
         $this->decisionsvc = new agent_decision_service($registry, $store, $authz);
         $this->messagepersistence = new message_persistence_service($store);
         $this->languagepolicy = new language_policy_service();
+        $this->clarificationanswer = new clarification_answer_service($store);
         $this->finalizationclassifier = new finalization_classifier();
         $this->finalizationtemplatesvc = new finalization_template_service();
         $this->synchronizerinputbuilder = new synchronizer_input_builder();
@@ -598,10 +603,13 @@ class agent_runtime {
             // Resolved, moved on, or abandoned: forget the origin task and the pending action.
             $this->store->set_thread_metadata_value($threadid, $key, '');
             $this->store->set_thread_metadata_value($threadid, 'clarification_pending_action', '');
+            $this->clarificationanswer->remember($threadid, $result, false);
             return;
         }
 
         $this->maintain_clarification_pending_action($threadid, $result);
+        // A question that offers the user a choice keeps the command it is about; every other question keeps none.
+        $this->clarificationanswer->remember($threadid, $result, true);
 
         // Preserve the task that opened the chain; do not overwrite it with a follow-up clarification.
         $existing = trim((string)$this->store->get_thread_metadata_value($threadid, $key));

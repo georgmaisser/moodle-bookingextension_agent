@@ -47,6 +47,7 @@ use bookingextension_agent\local\wizard\services\runtime_context_block_builder;
 use bookingextension_agent\local\wizard\services\discovery_phase_service;
 use bookingextension_agent\local\wizard\services\model_authored_text;
 use bookingextension_agent\local\wizard\services\turn_skill_exclusions;
+use bookingextension_agent\local\wizard\services\clarification_answer_service;
 use bookingextension_agent\local\wizard\services\planner_phase_service;
 use bookingextension_agent\local\wizard\services\synchronizer_prompt_builder;
 use bookingextension_agent\local\wizard\services\security\authorization_service;
@@ -261,6 +262,15 @@ class orchestrator {
         array $observations = [],
         ?agent_state $agentstate = null
     ): array {
+        // The first step of a turn: an answer that picks an offered choice continues the command the question was
+        // about. No phase runs, the command is not built a second time (clarification_answer_service).
+        if (empty($observations) && ($agentstate === null || $agentstate->step_count() === 0)) {
+            $continued = $this->continue_answered_clarification($threadid, $contextid, $userid);
+            if ($continued !== null) {
+                return $continued;
+            }
+        }
+
         $context = context::instance_by_id($contextid, MUST_EXIST);
         $manager = di::get(ai_manager::class);
         $evaluator = new skill_executability_evaluator($this->registry, new authorization_service());
@@ -359,6 +369,78 @@ class orchestrator {
             $selectionstate,
             $constructionstate
         );
+    }
+
+    /**
+     * The planner result for a user message that answers a question with a choice, or null.
+     *
+     * The kept command gets the chosen value in the field its skill named and passes the interpreter exactly as a
+     * constructed command does, so skill permission, structure, preflight, card and execution are the usual ones.
+     * The result has the form of a selection followed by a construction; only no model was asked.
+     *
+     * @param int $threadid
+     * @param int $contextid
+     * @param int $userid
+     * @return array|null Null: this turn is planned as every other turn.
+     */
+    private function continue_answered_clarification(int $threadid, int $contextid, int $userid): ?array {
+        $answer = '';
+        foreach (array_reverse($this->store->get_messages($threadid)) as $message) {
+            $role = (string)($message->role ?? '');
+            if ($role === 'step') {
+                continue;
+            }
+            $answer = $role === 'user' ? trim((string)($message->content ?? '')) : '';
+            break;
+        }
+        if ($answer === '') {
+            return null;
+        }
+
+        $command = (new clarification_answer_service($this->store))->command_for_answer($threadid, $answer);
+        if ($command === null) {
+            return null;
+        }
+        $skillname = $command['skill'];
+        $skill = $this->registry->get_skill($skillname);
+        // Only the preflight of read-only commands keeps a command today (agent_decision_service).
+        if ($skill === null || !$skill->is_read_only()) {
+            return null;
+        }
+
+        $envelope = json_encode([
+            'response_type' => 'skill_call',
+            'message' => '',
+            'next_step_intent' => '',
+            'commands' => [['skill' => $skillname, 'version' => $command['version'], 'parameters' => $command['input']]],
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $constructionstate = $this->interpreter->interpret_phase_output(
+            (string)$envelope,
+            self::PHASE_PARAMETER_CONSTRUCTION,
+            [
+                'contextid' => $contextid,
+                'userid' => $userid,
+                // Not the answer: a field its skill takes from the user's message was filled when the command was
+                // built from the request.
+                'lastusermessage' => '',
+                'allowed_skills' => [$skillname],
+            ]
+        );
+        $constructionstate['selected_skill'] = $skillname;
+        $selectionstate = [
+            'phase' => self::PHASE_SELECTION,
+            'response_type' => 'skill_call',
+            'message' => '',
+            'selected_skill' => $skillname,
+            'commands' => [['skill' => $skillname, 'version' => $command['version'], 'input' => []]],
+            'issue_codes' => [],
+            'errors' => [],
+            'lastusermessage' => $answer,
+            'answered_clarification' => true,
+        ];
+
+        $this->store->add_step_message($threadid, 1, 'Executing ' . $skillname);
+        return (new planner_result_composer())->compose([], $selectionstate, $constructionstate);
     }
 
     /**
