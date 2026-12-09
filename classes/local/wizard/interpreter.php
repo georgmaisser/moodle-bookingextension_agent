@@ -443,6 +443,19 @@ class interpreter implements agent_interpreter {
             );
         }
 
+        // A message without a command under a type the contract does not name: the selector wrote the heading of
+        // a decision rule as its type ("already_done", "decision_order_2"; 40 of the 14,483 selector answers stored
+        // from 25.11. to 09.12.2026). A command was then looked for, the retry brought the same answer and the user
+        // read an error (Praxissuite P1-5). The selector is saying that nothing is left to select: sufficient.
+        // Without a message, or beside a command, the answer is read as before.
+        if (
+            !in_array($responsetype, ['skill_call', 'clarification', 'confirm_pending', 'sufficient', 'error'], true)
+            && $this->safe_string($parsed['message'] ?? '') !== ''
+            && empty($this->normalize_commands_payload($parsed, $lastusermessage))
+        ) {
+            $responsetype = 'sufficient';
+        }
+
         $lang = $this->safe_string($parsed['lang'] ?? '');
         $userlang = $this->safe_string($parsed['user_lang'] ?? $parsed['userlang'] ?? '');
         if ($lang === '' && $userlang !== '') {
