@@ -2,6 +2,9 @@
     "model": "bge-multilingual-gemma2",
     "dimensions": 3584,
     "site_configured": [],
+    "rounded_to_half": [
+        "mod_booking.get_option_details#8"
+    ],
     "rows": [
         {
             "skill": "mod_booking.add_price_category",
@@ -442,6 +445,11 @@
             "skill": "mod_booking.get_option_details",
             "anchor_index": 7,
             "content_hash": "f9e103d5b4ad2fcfcf7d0716a82641cf8968f0d6bccb1aa0abef8e6e13fa8d5f"
+        },
+        {
+            "skill": "mod_booking.get_option_details",
+            "anchor_index": 8,
+            "content_hash": "9ad24e840aa095b277d4f3cfc2be01547c909b6b9ef8a1905225df68d67d5792"
         },
         {
             "skill": "mod_booking.list_instance_settings",
@@ -896,7 +904,7 @@
         {
             "skill": "local_taskflow.extend_assignment_duedate",
             "anchor_index": 0,
-            "content_hash": "7210c529724833f348e072dadd7c45c852ce5478c1a5073df07d571c0f864bea"
+            "content_hash": "e68e7fee1ccb3a75e50cff598b64aa049aca6c319006ecb1bb87929bdb18651f"
         },
         {
             "skill": "local_taskflow.extend_assignment_duedate",
@@ -911,7 +919,12 @@
         {
             "skill": "local_taskflow.extend_assignment_duedate",
             "anchor_index": 3,
-            "content_hash": "87c266492dfdd1d1c60c03f65af092f5f2d858c8db9174615e9b348c352d182d"
+            "content_hash": "45ab7bbc9bff114af3e32a912f21364711117b4f471475b2ec11982f45216859"
+        },
+        {
+            "skill": "local_taskflow.extend_assignment_duedate",
+            "anchor_index": 4,
+            "content_hash": "b534f63cbc8e5b14cdc9cf5339f548293776ecb2279bf5940071d2c77a95d4bf"
         },
         {
             "skill": "local_taskflow.get_assignment_details",
