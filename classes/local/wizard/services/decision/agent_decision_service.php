@@ -1249,6 +1249,28 @@ class agent_decision_service {
                     $allissuecodes,
                     [self::CHOICES_OFFERED_CODE]
                 )));
+                // The re-plan round that follows is about these choices only: the runtime keeps every other value
+                // of the command as it is (agent_runtime::keep_values_outside_the_choices()).
+                $choicesbase = self::choices_base($allissues, $commands);
+                if ($choicesbase !== null) {
+                    $clarification['choices_base'] = $choicesbase;
+                }
+            }
+            // A question only the user can answer by picking one of a list keeps its command for the answer, for
+            // a command that changes something as for a read-only one (clarification_answer_service; T5-a, run
+            // t68: the unit question of create_rule, after whose answer the planner asked for the date again).
+            // The command is kept as it entered preflight, without the engine's own output language.
+            $userchoice = clarification_answer_service::choice_from_issues(
+                $allissues,
+                array_map(static function ($command) {
+                    if (is_array($command) && is_array($command['input'] ?? null)) {
+                        unset($command['input']['outputlang']);
+                    }
+                    return $command;
+                }, $commands)
+            );
+            if ($userchoice !== null) {
+                $clarification[clarification_answer_service::RESULT_KEY] = $userchoice;
             }
             return $clarification;
         }
@@ -2293,6 +2315,63 @@ class agent_decision_service {
      */
     private function normalize_queue_item_ids($value): array {
         return array_values(array_filter(array_map('strval', (array)$value)));
+    }
+
+    /**
+     * The one command a question with offered choices was about, and the input fields those choices belong to.
+     *
+     * Praxissuite T5-a, run t70 of 2026-12-09, thread 17651: the unit was settled (id 10), the skill then offered
+     * the message templates, and the command the planner built in the re-plan round for that carried unit 13. The
+     * round is about the offered choices; nothing else was said. With this record the runtime lets the rebuilt
+     * command change the named fields and add new ones, and keeps every other value of the command that was asked
+     * about.
+     *
+     * Null when the step has more or less than one command, or when an issue with choices names no field of the
+     * command: then nothing can be told apart and the round runs as before.
+     *
+     * @param array $issues Preflight issues of the step.
+     * @param array $commands The commands of the step as they entered preflight.
+     * @return array{command: array, fields: string[]}|null
+     */
+    private static function choices_base(array $issues, array $commands): ?array {
+        $commands = array_values(array_filter($commands, 'is_array'));
+        if (count($commands) !== 1) {
+            return null;
+        }
+        $skill = trim((string)($commands[0]['skill'] ?? ''));
+        $input = $commands[0]['input'] ?? null;
+        if ($skill === '' || !is_array($input)) {
+            return null;
+        }
+        unset($input['outputlang']);
+        $fields = [];
+        foreach ($issues as $issue) {
+            if (!is_array($issue) || (string)($issue['severity'] ?? '') !== 'needs_clarification') {
+                continue;
+            }
+            $choice = $issue[clarification_answer_service::RESULT_KEY] ?? null;
+            if (empty($issue['candidates']) && !is_array($choice)) {
+                continue;
+            }
+            // A field inside a structure ("changes[0].value") stands for the top-level value that holds it. A field
+            // the command does not carry cannot be told apart from the rest.
+            $field = (string)preg_replace('/[\[.].*$/', '', trim((string)($issue['field'] ?? '')));
+            if ($field === '' || !array_key_exists($field, $input)) {
+                return null;
+            }
+            $fields[] = $field;
+            $choicefield = is_array($choice) ? trim((string)($choice['field'] ?? '')) : '';
+            if ($choicefield !== '') {
+                $fields[] = $choicefield;
+            }
+        }
+        if (empty($fields)) {
+            return null;
+        }
+        return [
+            'command' => ['skill' => $skill, 'input' => $input],
+            'fields' => array_values(array_unique($fields)),
+        ];
     }
 
     /**

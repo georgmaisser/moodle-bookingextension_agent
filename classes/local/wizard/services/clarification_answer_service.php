@@ -32,10 +32,17 @@ use bookingextension_agent\local\wizard\conversation_store;
  * A skill's preflight may end a command with a question the user has to answer by picking one of a list (for
  * example: no booking activity in the context, these are the ones you can use). Such an issue may carry
  * `user_choice`: the input field the choice belongs to and the options, each with the value for that field and
- * the label the question shows. The engine then keeps the command together with the choice. When the user's next
- * message is exactly one of the offered labels (or the value the question showed), the engine writes that value
- * into the field of the kept command and runs it through the usual validation, preflight and card. No planner
- * call builds the command a second time, so nothing the first message gave can get lost.
+ * the label the question shows. An option may name further texts the user can answer with (`also`, for example
+ * the name of a unit without its path). The engine then keeps the command together with the choice. When the
+ * user's next message is exactly one of the offered labels (or the value the question showed), the engine writes
+ * that value into the field of the kept command and runs it through the usual validation, preflight and card. No
+ * planner call builds the command a second time, so nothing the first message gave can get lost.
+ *
+ * Since 2026-12-09 this holds for commands that change something as well: the continued command comes back as
+ * its card and waits for the confirmation like every changing command. Measured before: local_taskflow.create_rule
+ * asked which of three units "vertrieb" means; on the answer the planner built the command again and asked for
+ * the date the first message had given (Praxissuite T5-a, run t68, thread 17641; values lost after an answer in
+ * 2 of 6 conversations of that row on that day).
  *
  * Measured without a model over the Praxissuite runs m8 to m11 (2026-12-07): in 46 conversations the turn after
  * such a question sent the same kind of command again without a value of the first message (rows D4-b 11 of 12,
@@ -147,6 +154,8 @@ final class clarification_answer_service {
             'input' => $command['input'],
             'field' => $normalized['field'],
             'options' => $normalized['options'],
+            // Set when the question the user sees is not the one that listed the options (agent_runtime).
+            'labels_only' => !empty($choice['labels_only']),
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
@@ -166,8 +175,10 @@ final class clarification_answer_service {
      * The kept command with the user's answer written into its field, when the answer is one offered choice.
      *
      * The answer counts when, without regard to case, surrounding blanks, quotes and closing punctuation, it is the
-     * label of exactly one option, or the value of exactly one option. A match uses the record up. Without a
-     * match the record stays as it is; the end of the turn decides about it as about every record.
+     * label (or one of the further texts, `also`) of exactly one option, or the value of exactly one option (the
+     * value not when the question the user saw was worded by the planner after a re-plan round). A match uses the
+     * record up. Without a match the record stays as it is; the end of the turn decides about it as
+     * about every record.
      *
      * @param int $threadid
      * @param string $answer The user's message.
@@ -192,14 +203,17 @@ final class clarification_answer_service {
         $bylabel = [];
         $byvalue = [];
         foreach ($choice['options'] as $option) {
-            if (self::normalize_text((string)$option['label']) === $needle) {
-                $bylabel[] = $option;
+            foreach (array_merge([(string)$option['label']], (array)($option['also'] ?? [])) as $text) {
+                if (self::normalize_text((string)$text) === $needle) {
+                    $bylabel[] = $option;
+                    break;
+                }
             }
             if (self::normalize_text((string)$option['value']) === $needle) {
                 $byvalue[] = $option;
             }
         }
-        $matches = !empty($bylabel) ? $bylabel : $byvalue;
+        $matches = !empty($bylabel) ? $bylabel : (!empty($record['labels_only']) ? [] : $byvalue);
         if (count($matches) !== 1) {
             return null;
         }
@@ -215,7 +229,8 @@ final class clarification_answer_service {
     }
 
     /**
-     * A well-formed choice: a field name and at least one option with a scalar value and a label.
+     * A well-formed choice: a field name and at least one option with a scalar value and a label; an option may
+     * carry further texts the user can answer with (`also`).
      *
      * @param mixed $choice
      * @return array{field: string, options: array[]}|null
@@ -236,7 +251,18 @@ final class clarification_answer_service {
             if (!is_scalar($value) || is_bool($value) || (string)$value === '' || $label === '') {
                 return null;
             }
-            $options[] = ['value' => $value, 'label' => $label];
+            $entry = ['value' => $value, 'label' => $label];
+            $also = [];
+            foreach ((array)($option['also'] ?? []) as $text) {
+                $text = is_scalar($text) && !is_bool($text) ? trim((string)$text) : '';
+                if ($text !== '' && self::normalize_text($text) !== self::normalize_text($label)) {
+                    $also[] = $text;
+                }
+            }
+            if (!empty($also)) {
+                $entry['also'] = array_values(array_unique($also));
+            }
+            $options[] = $entry;
         }
         return ['field' => $field, 'options' => $options];
     }

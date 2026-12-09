@@ -198,6 +198,12 @@ class agent_runtime {
     /** @var clarification_answer_service */
     private clarification_answer_service $clarificationanswer;
 
+    /** @var array|null The choice (with its command) of a question that was followed by a re-plan round in this frame. */
+    private ?array $carrieduserchoice = null;
+
+    /** @var array|null The command and the fields the next step's re-plan for offered choices is about. */
+    private ?array $choicesbase = null;
+
     /** @var finalization_classifier */
     private finalization_classifier $finalizationclassifier;
 
@@ -329,6 +335,8 @@ class agent_runtime {
         array $frameworkretrycounts,
         int &$stepsused
     ): array {
+        $this->carrieduserchoice = null;
+        $this->choicesbase = null;
         for ($step = 0; $step < $limit; $step++) {
             $stepsused = $step + 1;
             $result = $this->run_internal($threadid, $contextid, $userid, $state->get_observations(), $state);
@@ -421,6 +429,17 @@ class agent_runtime {
                     }
                 }
                 $state->append_observation($retryobservation);
+                // The question of this step offered the user a choice and kept its command; the round that follows
+                // may end as the same question in the planner's words. The choice goes with it to the end of the turn.
+                if (is_array($result[clarification_answer_service::RESULT_KEY] ?? null)) {
+                    $this->carrieduserchoice = $result[clarification_answer_service::RESULT_KEY];
+                }
+                // The round that follows offered choices is about those choices: the next step's command keeps
+                // every other value of the command that was asked about.
+                $this->choicesbase = null;
+                if ($retryissuecode === 'PREFLIGHT_CHOICES_OFFERED' && is_array($result['choices_base'] ?? null)) {
+                    $this->choicesbase = $result['choices_base'];
+                }
 
                 if (!$this->budget_guard_allows_next_llm_call($step, $limit)) {
                     return $this->finalize_and_persist_budget_exceeded($threadid, $result, $state, $limit);
@@ -583,6 +602,37 @@ class agent_runtime {
     }
 
     /**
+     * The final question of a turn with the choice an earlier step of the same turn offered.
+     *
+     * A skill's question with choices is followed by one re-plan round (the user's words may already name one of
+     * them). When that round ends as a question again, it is the planner's wording of the same question and
+     * carries no choice of its own. The choice of the earlier step is attached unless the final question names
+     * another skill; an answer is then matched against the texts of the options only, not against their bare
+     * values, so a question about something else cannot be answered by accident.
+     *
+     * @param array $result The final result of the turn, a blocking clarification.
+     * @return array
+     */
+    private function with_carried_user_choice(array $result): array {
+        $key = clarification_answer_service::RESULT_KEY;
+        if (isset($result[$key]) || $this->carrieduserchoice === null) {
+            return $result;
+        }
+        $kept = trim((string)($this->carrieduserchoice['command']['skill'] ?? ''));
+        $named = array_values(array_filter(array_map('strval', array_merge(
+            [(string)($result['selected_skill'] ?? '')],
+            (array)($result['attempted_skills'] ?? [])
+        ))));
+        if ($kept === '' || (!empty($named) && !in_array($kept, $named, true))) {
+            return $result;
+        }
+        // The final question is in the planner's words and may ask for something else. A bare value ("10") could
+        // then be the answer to that; only the texts of the options count for a carried choice.
+        $result[$key] = array_merge($this->carrieduserchoice, ['labels_only' => true]);
+        return $result;
+    }
+
+    /**
      * B: keep a deterministic record of the task that triggered a clarification chain.
      *
      * When a turn ends in a blocking clarification (a real question to the user), remember the request
@@ -609,7 +659,7 @@ class agent_runtime {
 
         $this->maintain_clarification_pending_action($threadid, $result);
         // A question that offers the user a choice keeps the command it is about; every other question keeps none.
-        $this->clarificationanswer->remember($threadid, $result, true);
+        $this->clarificationanswer->remember($threadid, $this->with_carried_user_choice($result), true);
 
         // Preserve the task that opened the chain; do not overwrite it with a follow-up clarification.
         $existing = trim((string)$this->store->get_thread_metadata_value($threadid, $key));
@@ -1484,6 +1534,7 @@ class agent_runtime {
             $state
         );
         $plannercontext = $this->extract_planner_context($result);
+        $result = $this->keep_values_outside_the_choices($result);
 
         unset($result['_planner_raw_response']);
 
@@ -1506,6 +1557,54 @@ class agent_runtime {
         $result = $this->merge_planner_context($result, $plannercontext);
         $result['lang'] = $outputlang;
 
+        return $result;
+    }
+
+    /**
+     * The command of a re-plan round for offered choices keeps the values the choices were not about.
+     *
+     * A skill stopped a command and listed what exists for one value (a unit, a message template). The planner
+     * builds the command again with a choice - the whole command, and in thread 17651 (Praxissuite T5-a, run t70)
+     * with another unit than the one the user had just named. Nothing new was said in that round, so the command
+     * that was asked about stays the base: the fields the choices belong to take what the planner wrote (also
+     * when it left them out), fields the base did not have are added, every other value stays. Applies to the
+     * step right after the question and only to a single command of the same skill.
+     *
+     * @param array $result The planner's step.
+     * @return array
+     */
+    private function keep_values_outside_the_choices(array $result): array {
+        $base = $this->choicesbase;
+        $this->choicesbase = null;
+        if ($base === null || !is_array($base['command']['input'] ?? null)) {
+            return $result;
+        }
+        $commands = array_values(array_filter((array)($result['commands'] ?? []), 'is_array'));
+        $baseskill = (string)($base['command']['skill'] ?? '');
+        if (count($commands) !== 1 || trim((string)($commands[0]['skill'] ?? '')) !== $baseskill) {
+            return $result;
+        }
+        $key = '';
+        foreach (['input', 'parameters'] as $candidate) {
+            if (is_array($commands[0][$candidate] ?? null)) {
+                $key = $candidate;
+                break;
+            }
+        }
+        if ($key === '') {
+            return $result;
+        }
+        $rebuilt = $commands[0][$key];
+        $baseinput = $base['command']['input'];
+        $fields = array_map('strval', (array)($base['fields'] ?? []));
+        $merged = array_diff_key($baseinput, array_flip($fields));
+        foreach ($rebuilt as $field => $value) {
+            if (in_array((string)$field, $fields, true) || !array_key_exists($field, $baseinput)) {
+                $merged[$field] = $value;
+            }
+        }
+        $commands[0][$key] = $merged;
+        $result['commands'] = $commands;
         return $result;
     }
 

@@ -403,13 +403,14 @@ class orchestrator {
         }
         $skillname = $command['skill'];
         $skill = $this->registry->get_skill($skillname);
-        // Only the preflight of read-only commands keeps a command today (agent_decision_service).
-        if ($skill === null || !$skill->is_read_only()) {
+        if ($skill === null) {
             return null;
         }
 
+        // A command that changes something comes back the way the constructor hands it over: as a request for
+        // confirmation. The decision service stages it and the user sees the card.
         $envelope = json_encode([
-            'response_type' => 'skill_call',
+            'response_type' => $skill->is_read_only() ? 'skill_call' : 'confirmation_request',
             'message' => '',
             'next_step_intent' => '',
             'commands' => [['skill' => $skillname, 'version' => $command['version'], 'parameters' => $command['input']]],
