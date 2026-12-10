@@ -78,7 +78,8 @@ final class planned_step_settled_by_skill_test extends abstract_agent_testcase {
         $this->assertSame(['update_quiz', 'Buchungsoption anlegen'], $queuesvc->get_planned_placeholder_intents($threadid));
         $this->assertTrue($queuesvc->has_planned_placeholders($threadid));
         $this->assertSame('queued', (string)$queuesvc->get_queue_item($threadid, (string)$real['queue_item_id'])['status']);
-        $this->assertSame('update_quiz', (string)$queuesvc->get_queue_item($threadid, (string)$update['queue_item_id'])['input']['intent']);
+        $updateitem = $queuesvc->get_queue_item($threadid, (string)$update['queue_item_id']);
+        $this->assertSame('update_quiz', (string)$updateitem['input']['intent']);
         $this->assertSame(
             queue_status_policy::planned_status(),
             (string)$queuesvc->get_queue_item($threadid, (string)$option['queue_item_id'])['status']
@@ -124,17 +125,19 @@ final class planned_step_settled_by_skill_test extends abstract_agent_testcase {
      */
     public function test_scaffold_pattern_matches_the_quiz_intents_only(): void {
         $pattern = scaffold_course_content_skill::PLANNED_QUIZ_STEP;
-        foreach ([
+        $quizintents = [
             'add_quiz', 'course.add_quiz', 'add a quiz with five questions', 'add a quiz with 5 questions',
             'add quiz with 5 questions', 'add quiz', 'create a quiz with 5 questions', 'add_quiz_with_5_questions',
             'Add a final quiz',
-        ] as $intent) {
+        ];
+        foreach ($quizintents as $intent) {
             $this->assertSame(1, preg_match($pattern, $intent), $intent);
         }
-        foreach ([
+        $otherintents = [
             'update_quiz', 'course.update_quiz', 'question.generate_questions', 'add_activity',
             'scaffold course content with chapters and quiz', 'create_course', 'add quizzes later', '',
-        ] as $intent) {
+        ];
+        foreach ($otherintents as $intent) {
             $this->assertSame(0, preg_match($pattern, $intent), $intent);
         }
     }
