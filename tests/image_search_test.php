@@ -395,6 +395,12 @@ final class image_search_test extends \advanced_testcase {
         $this->assertSame('Bee-on-lavender.jpg', $file->get_filename());
         $this->assertSame('Ada & Bob', $file->get_author());
         $this->assertSame('cc-sa-4.0', $file->get_license());
+        // The draft file carried its source the way core's file pickers write it; the stored file keeps the page.
+        $this->assertSame('https://commons.wikimedia.org/wiki/File:7', (string)$file->get_source());
+        $this->assertSame(
+            'https://example.org/page',
+            unserialize(course_image_store::draft_source('https://example.org/page'))->source
+        );
         $summary = $DB->get_field('course', 'summary', ['id' => $course->id]);
         $this->assertStringContainsString('<p>About bees.</p>', $summary);
         $this->assertStringContainsString('Bee on lavender', $summary);

@@ -129,7 +129,7 @@ class course_image_store {
             'userid' => $userid,
             'author' => \core_text::substr((string)($candidate['author'] ?? ''), 0, 255),
             'license' => image_license_policy::moodle_license((string)($candidate['licensecode'] ?? '')),
-            'source' => \core_text::substr((string)($candidate['pageurl'] ?? ''), 0, 1000),
+            'source' => self::draft_source(\core_text::substr((string)($candidate['pageurl'] ?? ''), 0, 1000)),
         ], $bytes);
         update_course((object)[
             'id' => (int)$course->id,
@@ -139,6 +139,19 @@ class course_image_store {
         ]);
 
         return ['success' => true, 'filename' => $filename, 'credit' => $credit, 'replaced' => $replaced, 'error' => ''];
+    }
+
+    /**
+     * The source field of a file in a draft area, in the form Moodle's file pickers write it.
+     *
+     * Core reads the source of a draft file as a serialized object when the draft area is saved and keeps its
+     * source property on the stored file. A plain string there cannot be unserialized.
+     *
+     * @param string $source The source to keep on the stored file, here the page of the image.
+     * @return string
+     */
+    public static function draft_source(string $source): string {
+        return serialize((object)['source' => $source]);
     }
 
     /**
