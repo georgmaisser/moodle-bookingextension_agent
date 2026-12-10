@@ -399,7 +399,7 @@ final class image_search_test extends \advanced_testcase {
         $this->assertSame('https://commons.wikimedia.org/wiki/File:7', (string)$file->get_source());
         $this->assertSame(
             'https://example.org/page',
-            unserialize(course_image_store::draft_source('https://example.org/page'))->source
+            unserialize_object(course_image_store::draft_source('https://example.org/page'))->source
         );
         $summary = $DB->get_field('course', 'summary', ['id' => $course->id]);
         $this->assertStringContainsString('<p>About bees.</p>', $summary);
