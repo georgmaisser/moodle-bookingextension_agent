@@ -315,6 +315,8 @@ class planner_phase_service {
             // construction skip so finalization can route provider failures to the template.
             'error_class' => (string)($phaseoutput['error_class'] ?? ''),
             'planned_steps' => (array)($phaseoutput['planned_steps'] ?? []),
+            // The selector's own name for the step it selected, when it planned further steps (resolve_plan_step()).
+            'current_step_intent' => trim((string)($phaseoutput['current_step_intent'] ?? '')),
         ];
         // The selector's own words stay marked as model text (never masked again, model_authored_text).
         return is_array($phaseoutput) && model_authored_text::is_model_message($phaseoutput)
@@ -967,9 +969,9 @@ class planner_phase_service {
      * Follow-up turns: the oldest planned placeholder is the step the decision service binds to the first real
      * mutating command of the turn ({@see queue_manager::bind_next_placeholder()}), so it is the current step;
      * the other planned placeholders remain, the succeeded ones are done. First turn of a plan (no placeholders
-     * yet): the selected command itself is the current step (unnamed - next_step_intent is not a reliable name for
-     * it) and the selector's planned_steps are the remaining ones. Single-step turns, also those after an earlier
-     * plan finished, yield an empty array and no block.
+     * yet): the selected command itself is the current step, named by the selector's current_step_intent when it
+     * gave one (next_step_intent is not a reliable name for it), and the selector's planned_steps are the remaining
+     * ones. Single-step turns, also those after an earlier plan finished, yield an empty array and no block.
      *
      * @param int $threadid
      * @param array $selectionstate
@@ -998,7 +1000,13 @@ class planner_phase_service {
             // No plan in flight and none declared: a single-step turn, also after an earlier plan finished.
             return [];
         }
-        return ['current' => '', 'remaining' => $remaining, 'completed' => []];
+        // The selector names the step it selected in current_step_intent; without that the block says "the first
+        // step of the plan" as before.
+        return [
+            'current' => trim((string)($selectionstate['current_step_intent'] ?? '')),
+            'remaining' => $remaining,
+            'completed' => [],
+        ];
     }
 
     /**

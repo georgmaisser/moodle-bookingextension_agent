@@ -522,6 +522,20 @@ class interpreter implements agent_interpreter {
             }
         }
 
+        // The step of the selected skill itself, in the selector's words (first turn of a plan). The constructor is
+        // told it as the current step: without it the first construction read "the first step of the plan" above the
+        // list of the later steps and built the first of those in half of the cases (thread 18396: the trainer for
+        // five options, option 1 left out). A planned step that says the same, word for word, is that step once more
+        // and is not owed again; anything that only resembles it stays, the engine does not guess.
+        $currentstepintent = $this->safe_string($parsed['current_step_intent'] ?? '');
+        if ($currentstepintent !== '') {
+            $words = static fn(string $text): string => \core_text::strtolower(trim((string)preg_replace('/\s+/u', ' ', $text)));
+            $plannedsteps = array_values(array_filter(
+                $plannedsteps,
+                static fn(array $step): bool => $words((string)$step['intent']) !== $words($currentstepintent)
+            ));
+        }
+
         return [
             'response_type' => 'skill_call',
             'lang' => $lang,
@@ -530,6 +544,7 @@ class interpreter implements agent_interpreter {
             'commands' => $commands,
             'selected_skill' => $selectedskill,
             'planned_steps' => $plannedsteps,
+            'current_step_intent' => $currentstepintent,
             'next_step_intent' => $nextstepintent,
             'ambiguities' => [],
             'ambiguity_options' => [],

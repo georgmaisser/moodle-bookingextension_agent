@@ -165,16 +165,23 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
      *
      * @param array $planned The selector's planned_steps.
      * @param string $next The selector's next_step_intent.
+     * @param string|null $current The selector's current_step_intent; null: the key is absent from its answer.
      * @return array [store, threadid, contextid, queue_manager, turn result]
      */
-    private function start_plan(array $planned, string $next): array {
+    private function start_plan(array $planned, string $next, ?string $current = null): array {
         $this->setUser($this->teacher);
         $_POST['sesskey'] = sesskey();
         [$store, , $threadid] = $this->build_runtime();
         $threadid = (int)$threadid;
         $contextid = (int)context_module::instance((int)$this->booking->cmid)->id;
+        $selector = $this->selector_skill_call('mod_booking.create_option', $planned, $next);
+        if ($current !== null) {
+            $answer = json_decode($selector, true);
+            $answer['current_step_intent'] = $current;
+            $selector = json_encode($answer, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
         $this->install_scripted_planner([
-            $this->selector_skill_call('mod_booking.create_option', $planned, $next),
+            $selector,
             $this->create_step(1),
         ]);
         $turn = ai_send_message::execute(
@@ -254,6 +261,98 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
         $declared = array_merge(['create_option_MooDuell_1'], self::FUTURE);
         [, $threadid, , $queuesvc] = $this->start_plan($declared, 'create_option_MooDuell_1');
         $this->assertSame($declared, $queuesvc->get_planned_placeholder_intents($threadid));
+    }
+
+    /**
+     * The selector names the step of the selected skill itself (current_step_intent): the first construction is told
+     * that step in the selector's words, as every later construction is told its step from the queue.
+     *
+     * Thread 18396 (2026-12-14, the trainer for five options): the selector planned the steps for options 2 to 5, the
+     * first construction read "the first step of the plan" above a list that began with option 2 and built option 2;
+     * option 1 never got the trainer. Stored prompts sent again: with the step named 27 of 27 constructions built
+     * option 1, without it 14 of 27.
+     */
+    public function test_the_first_construction_is_told_the_step_the_selector_names(): void {
+        [, $threadid, , $queuesvc] = $this->start_plan(self::FUTURE, 'next', 'create_option_MooDuell_1');
+
+        $this->assertStringNotContainsString(self::BLOCK, (string)$this->scriptedplannerprompts[0], 'construction-only');
+        $block = $this->step_block((string)$this->scriptedplannerprompts[1]);
+        $this->assertStringContainsString('Current step: create_option_MooDuell_1', $block);
+        $this->assertStringNotContainsString('the first step of the plan', $block);
+        foreach (self::FUTURE as $future) {
+            $this->assertStringContainsString($future, $block, 'The remaining steps are listed as separate steps.');
+        }
+        $this->assertLessThan(strpos($block, self::FUTURE[0]), strpos($block, 'create_option_MooDuell_1'), 'current first');
+        $this->assertSame(self::FUTURE, $queuesvc->get_planned_placeholder_intents($threadid), 'the future steps are owed');
+    }
+
+    /**
+     * A planned step that says the same as the named current step, word for word, is that step once more: it is not
+     * owed a second time and not listed as a remaining step. Upper and lower case and blanks make no difference.
+     */
+    public function test_a_planned_step_equal_to_the_named_current_step_is_not_owed_again(): void {
+        $declared = array_merge(['create_option_MooDuell_1'], self::FUTURE);
+        [, $threadid, , $queuesvc] = $this->start_plan($declared, 'next', '  Create_Option_MooDuell_1 ');
+
+        $this->assertSame(self::FUTURE, $queuesvc->get_planned_placeholder_intents($threadid));
+        $block = $this->step_block((string)$this->scriptedplannerprompts[1]);
+        $this->assertStringContainsString('Current step: Create_Option_MooDuell_1', $block);
+        $this->assertSame(1, substr_count(strtolower($block), 'create_option_mooduell_1'), 'named once, as the current step');
+    }
+
+    /**
+     * Only the same words count: a planned step that merely resembles the named current step stays owed. The engine
+     * does not guess which step is a duplicate.
+     */
+    public function test_a_planned_step_that_only_resembles_the_current_step_stays(): void {
+        $declared = array_merge(['create_option_MooDuell_1'], self::FUTURE);
+        [, $threadid, , $queuesvc] = $this->start_plan($declared, 'next', 'create the option MooDuell 1');
+
+        $this->assertSame($declared, $queuesvc->get_planned_placeholder_intents($threadid));
+        $block = $this->step_block((string)$this->scriptedplannerprompts[1]);
+        $this->assertStringContainsString('Current step: create the option MooDuell 1', $block);
+    }
+
+    /**
+     * An empty key is no name: the first construction reads what it read before.
+     */
+    public function test_an_empty_current_step_changes_nothing(): void {
+        [, $threadid, , $queuesvc] = $this->start_plan(self::FUTURE, 'create_option_MooDuell_1', '');
+
+        $this->assertSame(self::FUTURE, $queuesvc->get_planned_placeholder_intents($threadid));
+        $block = $this->step_block((string)$this->scriptedplannerprompts[1]);
+        $this->assertStringContainsString('the first step of the plan', $block);
+    }
+
+    /**
+     * A named step without further planned steps starts no plan: the construction of a single step carries no block.
+     */
+    public function test_a_named_step_without_planned_steps_carries_no_step_block(): void {
+        [, $threadid, , $queuesvc] = $this->start_plan([], 'next', 'create_option_MooDuell_1');
+
+        $this->assertSame([], $queuesvc->get_planned_placeholder_intents($threadid));
+        $this->assertSame('', $this->step_block((string)$this->scriptedplannerprompts[1]));
+    }
+
+    /**
+     * The selector's output contract asks for the key and defines it through planned_steps. Its decision order still
+     * plans the steps after the first one, as before.
+     */
+    public function test_the_selector_contract_asks_for_the_current_step(): void {
+        $template = \bookingextension_agent\local\wizard\orchestrator::get_default_initial_prompt_template_for_action(
+            \core_ai\aiactions\summarise_text::class
+        );
+
+        $this->assertStringContainsString(
+            '- Keys: response_type, commands, planned_steps, current_step_intent, next_step_intent, message, lang, user_lang.',
+            $template
+        );
+        $this->assertStringContainsString('- current_step_intent: "" unless planned_steps is not empty;', $template);
+        $this->assertStringContainsString('the one step of the plan that planned_steps does not list.', $template);
+        $this->assertStringContainsString(
+            'with the skill for the FIRST step, and planned_steps=[{"intent": step 2}, {"intent": step 3}, ...].',
+            $template
+        );
     }
 
     /**
