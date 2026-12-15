@@ -483,8 +483,8 @@ class discovery_phase_service {
         // substring/keyword routing. See docs/Blueprints/SKILL_REWORK.md §5.
         //
         // The discovery meta-skills (wizard.list_skills / wizard.search_skills) only make sense while
-        // the catalog is a SEMANTIC SUBSET (embed_topk): there, search_skills is the SOLE sanctioned
-        // force-include (the RAG fallback — its anchors never semantically match task queries, so top-k
+        // the catalog is a SEMANTIC SUBSET (embed_topk): there, search_skills is force-included
+        // (the RAG fallback — its anchors never semantically match task queries, so top-k
         // can never surface it, yet the planner must be able to fall back to it). When the catalog is
         // STATIC (slim_all / slim_family — no embeddings), the planner already sees every skill, so
         // both meta-skills are removed: advertising "list/search skills" would only imply non-existent
@@ -494,6 +494,9 @@ class discovery_phase_service {
             $runtimecatalog,
             turn_skill_exclusions::excluded($this->store, (int)$threadid)
         );
+        // The skill whose question is open stays on the table. This is engine state (the record of the question),
+        // not a match on the words of the request.
+        $runtimecatalog = $this->ensure_pending_clarification_skill($runtimecatalog, $allpromptcontracts, (int)$threadid);
         if ($this->catalogsvc->catalog_mode_is_static($catalogselectionmode)) {
             $runtimecatalog = $this->catalogsvc->exclude_discovery_meta_skills($runtimecatalog);
         } else {
@@ -615,7 +618,8 @@ class discovery_phase_service {
     /**
      * Force-add the wizard.search_skills RAG fallback to the planner catalog (deduplicated).
      *
-     * The ONLY sanctioned exception to semantic-only discovery: search_skills is a meta-skill whose
+     * One of the two sanctioned exceptions to semantic-only discovery (the other is the skill of an open
+     * question, {@see self::ensure_pending_clarification_skill()}): search_skills is a meta-skill whose
      * anchors never match task queries semantically, so it can never be retrieved by top-k — but the
      * planner must always be able to fall back to it (the last-resort full-registry search).
      *
@@ -628,6 +632,45 @@ class discovery_phase_service {
         foreach ($runtimecatalog as $entry) {
             if (trim((string)($entry['skill'] ?? '')) === $name) {
                 return $runtimecatalog; // Already present (e.g. slim_all full catalog) — never duplicate.
+            }
+        }
+        foreach ($allpromptcontracts as $contract) {
+            if (trim((string)($contract['skill'] ?? '')) === $name) {
+                $slim = $this->catalogsvc->slim_prompt_catalog_for_planner([$contract]);
+                return array_merge($runtimecatalog, array_values($slim));
+            }
+        }
+        return $runtimecatalog;
+    }
+
+    /**
+     * Keep the skill whose question is open among the cards of this selection (deduplicated).
+     *
+     * After a skill's question the selector prompt names that skill and asks to select it again when the reply
+     * answers the question ([PENDING CLARIFICATION CONTEXT]). The semantic top-k is searched with the words of the
+     * reply, which need not resemble the skill ("die fünf neuen" after the scope question of
+     * bulk_update_options), so the prompt could point at a card it did not show. The engine recorded the skill
+     * itself (clarification_pending_action), so no word of the request is read here. A skill the construction
+     * rejected in this turn stays out, and a skill without a contract in the list (not usable by this person) is
+     * never added.
+     *
+     * @param array $runtimecatalog Selector catalog of this turn, exclusions applied.
+     * @param array $allpromptcontracts All prompt contracts the person can use (source of the slim entry).
+     * @param int $threadid
+     * @return array
+     */
+    private function ensure_pending_clarification_skill(array $runtimecatalog, array $allpromptcontracts, int $threadid): array {
+        $pending = json_decode(
+            trim((string)$this->store->get_thread_metadata_value($threadid, 'clarification_pending_action')),
+            true
+        );
+        $name = is_array($pending) ? trim((string)($pending['skill'] ?? '')) : '';
+        if ($name === '' || in_array($name, turn_skill_exclusions::excluded($this->store, $threadid), true)) {
+            return $runtimecatalog;
+        }
+        foreach ($runtimecatalog as $entry) {
+            if (trim((string)($entry['skill'] ?? '')) === $name) {
+                return $runtimecatalog;
             }
         }
         foreach ($allpromptcontracts as $contract) {
