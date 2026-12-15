@@ -28,6 +28,7 @@ namespace bookingextension_agent;
 use bookingextension_agent\external\ai_send_message;
 use bookingextension_agent\local\wizard\queue\queue_manager;
 use bookingextension_agent\local\wizard\services\confirm_run_service;
+use bookingextension_agent\local\wizard\services\plan_first_step_question;
 use bookingextension_agent\local\wizard\services\queue_status_policy;
 use bookingextension_agent\local\wizard\services\security\authorization_service;
 use bookingextension_agent\local\wizard\skill_registry;
@@ -165,7 +166,7 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
      *
      * @param array $planned The selector's planned_steps.
      * @param string $next The selector's next_step_intent.
-     * @param string|null $current The selector's current_step_intent; null: the key is absent from its answer.
+     * @param string|null $current The answer to the engine's question for the step built now; null: none scripted.
      * @return array [store, threadid, contextid, queue_manager, turn result]
      */
     private function start_plan(array $planned, string $next, ?string $current = null): array {
@@ -174,16 +175,13 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
         [$store, , $threadid] = $this->build_runtime();
         $threadid = (int)$threadid;
         $contextid = (int)context_module::instance((int)$this->booking->cmid)->id;
-        $selector = $this->selector_skill_call('mod_booking.create_option', $planned, $next);
-        if ($current !== null) {
-            $answer = json_decode($selector, true);
-            $answer['current_step_intent'] = $current;
-            $selector = json_encode($answer, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        }
         $this->install_scripted_planner([
-            $selector,
+            $this->selector_skill_call('mod_booking.create_option', $planned, $next),
             $this->create_step(1),
         ]);
+        if ($current !== null) {
+            $this->script_first_step_answers([$current]);
+        }
         $turn = ai_send_message::execute(
             $contextid,
             'Nächste Woche haben wir fünf getrennt buchbare Veranstaltungen, fortlaufend nummeriert "MooDuell 1" etc., '
@@ -264,15 +262,15 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
     }
 
     /**
-     * The selector names the step of the selected skill itself (current_step_intent): the first construction is told
-     * that step in the selector's words, as every later construction is told its step from the queue.
+     * The engine asks which part of the request the step of the selected skill covers: the first construction is
+     * told that step in the model's words, as every later construction is told its step from the queue.
      *
      * Thread 18396 (2026-12-14, the trainer for five options): the selector planned the steps for options 2 to 5, the
      * first construction read "the first step of the plan" above a list that began with option 2 and built option 2;
      * option 1 never got the trainer. Stored prompts sent again: with the step named 27 of 27 constructions built
      * option 1, without it 14 of 27.
      */
-    public function test_the_first_construction_is_told_the_step_the_selector_names(): void {
+    public function test_the_first_construction_is_told_the_step_the_answer_names(): void {
         [, $threadid, , $queuesvc] = $this->start_plan(self::FUTURE, 'next', 'create_option_MooDuell_1');
 
         $this->assertStringNotContainsString(self::BLOCK, (string)$this->scriptedplannerprompts[0], 'construction-only');
@@ -314,7 +312,7 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
     }
 
     /**
-     * An empty key is no name: the first construction reads what it read before.
+     * An empty answer is no name: the first construction reads what it read before.
      */
     public function test_an_empty_current_step_changes_nothing(): void {
         [, $threadid, , $queuesvc] = $this->start_plan(self::FUTURE, 'create_option_MooDuell_1', '');
@@ -325,34 +323,49 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
     }
 
     /**
-     * A named step without further planned steps starts no plan: the construction of a single step carries no block.
+     * Without planned steps there is no plan and no question: the construction of a single step carries no block.
      */
-    public function test_a_named_step_without_planned_steps_carries_no_step_block(): void {
+    public function test_a_selection_without_planned_steps_is_not_asked(): void {
         [, $threadid, , $queuesvc] = $this->start_plan([], 'next', 'create_option_MooDuell_1');
 
         $this->assertSame([], $queuesvc->get_planned_placeholder_intents($threadid));
         $this->assertSame('', $this->step_block((string)$this->scriptedplannerprompts[1]));
+        $this->assertSame([], $this->scriptedfirststepprompts, 'a request of one command is never asked');
     }
 
     /**
-     * The selector's output contract asks for the key and defines it through planned_steps. Its decision order still
-     * plans the steps after the first one, as before.
+     * The question is asked once, when the plan starts. Its prompt is the selection call as it was sent, the answer
+     * the selector gave, and the question. While the plan is open no selection is asked again, also when the
+     * selector lists steps once more. The selector's own contract does not name the key: a key there made the
+     * model split requests it had answered with one command (measured on stored prompts, 15.12.2026).
      */
-    public function test_the_selector_contract_asks_for_the_current_step(): void {
-        $template = \bookingextension_agent\local\wizard\orchestrator::get_default_initial_prompt_template_for_action(
-            \core_ai\aiactions\summarise_text::class
-        );
+    public function test_the_question_is_asked_once_when_a_plan_starts(): void {
+        [$store, $threadid, $contextid, $queuesvc] = $this->start_plan(self::FUTURE, 'next', 'create_option_MooDuell_1');
 
-        $this->assertStringContainsString(
-            '- Keys: response_type, commands, planned_steps, current_step_intent, next_step_intent, message, lang, user_lang.',
-            $template
+        $this->assertCount(1, $this->scriptedfirststepprompts);
+        $selection = rtrim((string)$this->scriptedplannerprompts[0]);
+        $question = (string)$this->scriptedfirststepprompts[0];
+        $this->assertStringStartsWith($selection, $question, 'the selection call is the prefix');
+        $this->assertStringNotContainsString('current_step_intent', $selection, 'the selector is not asked for it');
+        $tail = substr($question, strlen($selection));
+        $this->assertStringContainsString('"planned_steps"', $tail, 'the answer of the selector follows');
+        $this->assertStringContainsString(plan_first_step_question::QUESTION, $tail);
+        $phases = array_filter(
+            array_column($this->scriptedactions, 0),
+            static fn(string $phase): bool => in_array($phase, ['S', 'F', 'C'], true)
         );
-        $this->assertStringContainsString('- current_step_intent: "" unless planned_steps is not empty;', $template);
-        $this->assertStringContainsString('the one step of the plan that planned_steps does not list.', $template);
-        $this->assertStringContainsString(
-            'with the skill for the FIRST step, and planned_steps=[{"intent": step 2}, {"intent": step 3}, ...].',
-            $template
-        );
+        $this->assertSame('SFC', implode('', $phases), 'between selection and construction');
+
+        $item1 = $this->newest_real_item($queuesvc, $threadid, 'blocked_confirmation');
+        $this->install_scripted_planner([
+            $this->selector_skill_call('mod_booking.create_option', array_slice(self::FUTURE, 1), self::FUTURE[0]),
+            $this->create_step(2),
+        ]);
+        $confirm = (new confirm_run_service(skill_registry::make_default(), $store, new authorization_service()))
+            ->confirm($contextid, 0, $threadid, (int)$this->teacher->id, (string)$item1['queue_item_id'], false);
+        $this->assertTrue((bool)($confirm['success'] ?? false), 'Step 1 must execute: ' . json_encode($confirm));
+
+        $this->assertCount(1, $this->scriptedfirststepprompts, 'an open plan is not asked again');
     }
 
     /**
@@ -467,5 +480,6 @@ final class plan_step_construction_context_test extends abstract_agent_testcase 
         $this->assertSame('confirmation_request', (string)($turn['response_type'] ?? ''));
         $this->assertCount(2, $this->scriptedplannerprompts);
         $this->assertStringNotContainsString(self::BLOCK, (string)$this->scriptedplannerprompts[1]);
+        $this->assertSame([], $this->scriptedfirststepprompts, 'a request of one command is never asked');
     }
 }

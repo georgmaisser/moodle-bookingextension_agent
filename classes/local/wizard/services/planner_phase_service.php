@@ -255,6 +255,18 @@ class planner_phase_service {
                 $phaseoutput['_planner_raw_response'] = $rawtext;
             }
         }
+        if (is_array($phaseoutput)) {
+            $phaseoutput = $this->name_first_plan_step(
+                $phaseoutput,
+                $plannedstepintents,
+                $llm,
+                [$threadid, $contextid, $userid],
+                $debugsource,
+                $prompt,
+                $rawtext,
+                $actionclass
+            );
+        }
 
         // Persist normalized routing telemetry and a shadow-only discovery trace.
         // This must never alter the active routing decision path.
@@ -315,13 +327,70 @@ class planner_phase_service {
             // construction skip so finalization can route provider failures to the template.
             'error_class' => (string)($phaseoutput['error_class'] ?? ''),
             'planned_steps' => (array)($phaseoutput['planned_steps'] ?? []),
-            // The selector's own name for the step it selected, when it planned further steps (resolve_plan_step()).
+            // What the command built now covers, asked once when the selection starts a plan (name_first_plan_step()).
             'current_step_intent' => trim((string)($phaseoutput['current_step_intent'] ?? '')),
         ];
         // The selector's own words stay marked as model text (never masked again, model_authored_text).
         return is_array($phaseoutput) && model_authored_text::is_model_message($phaseoutput)
             ? model_authored_text::mark($selectionstate, (string)$phaseoutput['message'])
             : $selectionstate;
+    }
+
+    /**
+     * Ask which part of the request the first step of a new plan covers, and take that step out of the planned ones.
+     *
+     * Only a selection that selects a skill, lists planned steps and meets no open plan is asked; a request of one
+     * command never is, and a plan under way names its steps from the queue. A failed, cut off or empty answer
+     * leaves the selection as it is: the construction then reads "the first step of the plan" as before.
+     *
+     * @param array $phaseoutput The interpreted selection.
+     * @param array $openplan Intents of the planned placeholders the thread held before this turn.
+     * @param llm_call_service $llm
+     * @param int[] $ids Thread id, context id, user id.
+     * @param string $source Debug source of the selection call.
+     * @param string $prompt The selector prompt as it was sent.
+     * @param string $rawtext The selector's raw answer.
+     * @param string $actionclass
+     * @return array The selection, with current_step_intent and without that step among the planned ones.
+     */
+    private function name_first_plan_step(
+        array $phaseoutput,
+        array $openplan,
+        llm_call_service $llm,
+        array $ids,
+        string $source,
+        string $prompt,
+        string $rawtext,
+        string $actionclass
+    ): array {
+        $planned = (array)($phaseoutput['planned_steps'] ?? []);
+        if (
+            empty($planned)
+            || !empty($openplan)
+            || trim($rawtext) === ''
+            || $this->extract_selected_skill_from_selection_phase_output($phaseoutput) === ''
+        ) {
+            return $phaseoutput;
+        }
+        [$threadid, $contextid, $userid] = array_map('intval', $ids);
+        $call = $llm->invoke_for_context_retrying_truncation(
+            $threadid,
+            $contextid,
+            $userid,
+            plan_first_step_question::source($source),
+            plan_first_step_question::prompt($prompt, $rawtext),
+            $actionclass
+        );
+        if (empty($call['success']) || !empty($call['truncated'])) {
+            return $phaseoutput;
+        }
+        $phrase = plan_first_step_question::phrase((string)($call['rawcontent'] ?? ''));
+        if ($phrase === '') {
+            return $phaseoutput;
+        }
+        $phaseoutput[plan_first_step_question::KEY] = $phrase;
+        $phaseoutput['planned_steps'] = plan_first_step_question::without_named_step($planned, $phrase);
+        return $phaseoutput;
     }
 
     /**
@@ -969,9 +1038,10 @@ class planner_phase_service {
      * Follow-up turns: the oldest planned placeholder is the step the decision service binds to the first real
      * mutating command of the turn ({@see queue_manager::bind_next_placeholder()}), so it is the current step;
      * the other planned placeholders remain, the succeeded ones are done. First turn of a plan (no placeholders
-     * yet): the selected command itself is the current step, named by the selector's current_step_intent when it
-     * gave one (next_step_intent is not a reliable name for it), and the selector's planned_steps are the remaining
-     * ones. Single-step turns, also those after an earlier plan finished, yield an empty array and no block.
+     * yet): the selected command itself is the current step, named by the answer to the engine's question when
+     * there is one (plan_first_step_question; next_step_intent is not a reliable name for it), and the selector's
+     * planned_steps are the remaining ones. Single-step turns, also those after an earlier plan finished, yield an
+     * empty array and no block.
      *
      * @param int $threadid
      * @param array $selectionstate
@@ -1000,8 +1070,8 @@ class planner_phase_service {
             // No plan in flight and none declared: a single-step turn, also after an earlier plan finished.
             return [];
         }
-        // The selector names the step it selected in current_step_intent; without that the block says "the first
-        // step of the plan" as before.
+        // The step is named by the answer to the engine's question (name_first_plan_step()); without one the block
+        // says "the first step of the plan" as before.
         return [
             'current' => trim((string)($selectionstate['current_step_intent'] ?? '')),
             'remaining' => $remaining,

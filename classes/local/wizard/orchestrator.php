@@ -763,14 +763,12 @@ UNAVAILABLE SKILLS
 
 OUTPUT CONTRACT
 - Exactly one JSON object, nothing else (no markdown, no code fences).
-- Keys: response_type, commands, planned_steps, current_step_intent, next_step_intent, message, lang, user_lang.
+- Keys: response_type, commands, planned_steps, next_step_intent, message, lang, user_lang.
 - response_type is one of: skill_call, clarification, confirm_pending, sufficient.
 - skill_call: commands = [{"skill": "<exact name>", "input": {}}] - exactly one command, no parameters.
 - clarification / confirm_pending / sufficient: commands = [].
 - message: required and non-empty for clarification; a short reply for sufficient (case 6); otherwise "".
 - planned_steps: always an array; [] unless case 3.
-- current_step_intent: "" unless planned_steps is not empty; then a short phrase, worded like the planned steps, for the
-  step of the selected skill itself - the one step of the plan that planned_steps does not list.
 - next_step_intent: always a short string describing the next action ("" if none).
 - lang / user_lang: ISO code of the user's latest message.
 

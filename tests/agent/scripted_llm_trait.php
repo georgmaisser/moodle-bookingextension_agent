@@ -68,6 +68,12 @@ trait scripted_llm_trait {
      */
     protected array $scriptedactions = [];
 
+    /** @var array FIFO of answers to the engine's question for the first step of a plan. */
+    private array $scriptedfirststepqueue = [];
+
+    /** @var string[] Every prompt of that question, in call order. */
+    protected array $scriptedfirststepprompts = [];
+
     /**
      * The planner action classes: the selector's and the constructor's own (phase model tiers).
      * A static property, not a constant: constants in traits need PHP 8.2.
@@ -125,6 +131,9 @@ trait scripted_llm_trait {
             if (self::is_scripted_normalizer_call($source)) {
                 $this->scriptedactions[] = ['N', $actionclass];
                 return $sufficient;
+            }
+            if (self::is_scripted_first_step_call($source)) {
+                return $this->scripted_first_step_answer($actionclass, $prompt);
             }
             if (self::is_scripted_planner_action($actionclass)) {
                 $this->scriptedplannerprompts[] = $prompt;
@@ -196,6 +205,9 @@ trait scripted_llm_trait {
                 $this->scriptedactions[] = ['N', $actionclass];
                 return $sufficient;
             }
+            if (self::is_scripted_first_step_call($source)) {
+                return $this->scripted_first_step_answer($actionclass, $prompt);
+            }
             if (self::is_scripted_planner_action($actionclass)) {
                 // Record the prompt so tests can assert prompt contracts (e.g. the
                 // pending-step block the selector was shown — thread 589 regression).
@@ -243,6 +255,50 @@ trait scripted_llm_trait {
         $this->scriptedconstructorqueue = [];
         $this->scriptedphases = [];
         $this->scriptedactions = [];
+        $this->scriptedfirststepqueue = [];
+        $this->scriptedfirststepprompts = [];
+    }
+
+    /**
+     * Script the answers to the engine's question for the first step of a plan, one phrase per question.
+     *
+     * Without a scripted phrase the model names none and the engine goes on as it did before the question.
+     *
+     * @param string[] $phrases
+     * @return void
+     */
+    protected function script_first_step_answers(array $phrases): void {
+        $this->scriptedfirststepqueue = array_values(array_map(
+            static fn($phrase): string => (string)json_encode(['current_step_intent' => (string)$phrase], JSON_UNESCAPED_UNICODE),
+            $phrases
+        ));
+    }
+
+    /**
+     * Answer the engine's question for the first step of a plan. It is no planner turn: it is recorded as 'F' and
+     * never consumes a scripted planner answer.
+     *
+     * @param string $actionclass
+     * @param string $prompt
+     * @return string
+     */
+    private function scripted_first_step_answer(string $actionclass, string $prompt): string {
+        $this->scriptedactions[] = ['F', $actionclass];
+        $this->scriptedfirststepprompts[] = $prompt;
+        return !empty($this->scriptedfirststepqueue)
+            ? (string)array_shift($this->scriptedfirststepqueue)
+            : '{"current_step_intent": ""}';
+    }
+
+    /**
+     * Whether a call is the engine's question for the first step of a plan, told apart by its debug source
+     * step (st=first).
+     *
+     * @param string $source
+     * @return bool
+     */
+    private static function is_scripted_first_step_call(string $source): bool {
+        return strpos($source, '|st=first|') !== false;
     }
 
     /**
