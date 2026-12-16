@@ -230,6 +230,63 @@ final class series_of_listed_events_test extends abstract_agent_testcase {
     }
 
     /**
+     * A planned step that names another skill is other work, not one more event of the list: it stays owed beside
+     * the listed commands. The planned steps of the list's own kind are still not staged a second time.
+     *
+     * Thread 18947 (Praxissuite m13, 15.12.2026): five options with "X ist trainer". The selector planned
+     * update_option_trainer behind create_option, the construction left the trainer to that step, and the step was
+     * not staged because five commands came for one planned step. The options stayed without the trainer.
+     */
+    public function test_a_planned_step_of_another_skill_stays_beside_a_listed_series(): void {
+        $this->setUser($this->teacher);
+        $this->install_scripted_planner([
+            $this->selector_skill_call(
+                'mod_booking.create_option',
+                ['create option for Tuesday', 'update_option_trainer', 'mod_booking.book_users'],
+                ''
+            ),
+            $this->constructor_confirmation_request('mod_booking.create_option', $this->listing_parameters()),
+        ]);
+        [$store, $runtime, $threadid] = $this->build_runtime();
+        $queuesvc = new queue_manager($store);
+
+        $result = $this->chat('Three events, each bookable on its own, with a trainer', (int)$threadid, $store, $runtime);
+
+        $this->assertSame('confirmation_request', (string)($result['response_type'] ?? ''), json_encode($result));
+        [$commands, $placeholders] = $this->queue_split($queuesvc, (int)$threadid);
+        $this->assertCount(3, $commands, 'The list is three real commands.');
+        $this->assertSame(['update_option_trainer', 'mod_booking.book_users'], array_map(
+            static fn(array $item): string => (string)$item['input']['intent'],
+            $placeholders
+        ), 'The steps of other skills are owed; the events of the list are not planned a second time.');
+    }
+
+    /**
+     * A planned step that names the skill of the list itself is one more of its commands and is not staged; neither
+     * is a step in free words. Only the name of another skill marks other work.
+     */
+    public function test_a_planned_step_of_the_lists_own_skill_is_not_staged(): void {
+        $this->setUser($this->teacher);
+        $this->install_scripted_planner([
+            $this->selector_skill_call(
+                'mod_booking.create_option',
+                ['create_option', 'mod_booking.create_option', 'then tell them'],
+                ''
+            ),
+            $this->constructor_confirmation_request('mod_booking.create_option', $this->listing_parameters()),
+        ]);
+        [$store, $runtime, $threadid] = $this->build_runtime();
+        $queuesvc = new queue_manager($store);
+
+        $result = $this->chat('Three events, each bookable on its own', (int)$threadid, $store, $runtime);
+
+        $this->assertSame('confirmation_request', (string)($result['response_type'] ?? ''), json_encode($result));
+        [$commands, $placeholders] = $this->queue_split($queuesvc, (int)$threadid);
+        $this->assertCount(3, $commands);
+        $this->assertSame([], $placeholders);
+    }
+
+    /**
      * An answer whose command lacks its closing bracket is read: the list still becomes three commands.
      */
     public function test_an_answer_with_a_missing_bracket_is_read(): void {

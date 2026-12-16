@@ -708,13 +708,17 @@ class agent_decision_service {
         // selected skill, each with its values, which the queue chains and offers one card after the other. The
         // selector's planned steps for the same work are then not staged as placeholders as well: a placeholder
         // carries an intent only, and the planner would derive each step a second time (thread 554).
+        // That holds for steps of the commands' own kind. A planned step that names ANOTHER skill is other work
+        // and stays owed: a series of five options with a planned update_option_trainer lost that step and
+        // stayed without its trainer (thread 18947, 15.12.2026).
         $stageplaceholders = !empty($plannedsteps) && !$hadplaceholders;
         if (
             $stageplaceholders
             && count($mutatingcommands) >= 2
             && count($plannedsteps) <= count($mutatingcommands)
         ) {
-            $stageplaceholders = false;
+            $plannedsteps = $this->planned_steps_of_other_skills($plannedsteps, $mutatingcommands);
+            $stageplaceholders = !empty($plannedsteps);
         }
         if ($stageplaceholders) {
             foreach ($plannedsteps as $plannedstep) {
@@ -2073,6 +2077,44 @@ class agent_decision_service {
         }
 
         return $groups;
+    }
+
+    /**
+     * The planned steps that name a skill other than the skills of the given commands.
+     *
+     * When a list brings several commands of one skill, the selector's planned steps of the same kind are those
+     * commands and are not staged again. A planned step whose intent is the name of another registered skill is
+     * other work and stays owed. Nothing is read from free wording: an intent that is no skill name is treated as
+     * before.
+     *
+     * @param array $plannedsteps Steps of the selector, each ['intent' => string] or a string.
+     * @param array $commands The mutating commands of the turn.
+     * @return array The steps to stage.
+     */
+    private function planned_steps_of_other_skills(array $plannedsteps, array $commands): array {
+        $built = [];
+        foreach ($commands as $command) {
+            $built[trim((string)($command['skill'] ?? ''))] = true;
+        }
+        $names = array_map('strval', $this->registry->get_skill_names());
+        $kept = [];
+        foreach ($plannedsteps as $step) {
+            $intent = trim((string)(is_array($step) ? ($step['intent'] ?? '') : $step));
+            // The intent is a skill's name, in full or short ("update_option_trainer"). A short name that two
+            // namespaces share counts as the commands' skill when one of them is.
+            $named = false;
+            $own = false;
+            foreach ($names as $name) {
+                if ($intent === $name || $intent === substr($name, (int)strrpos($name, '.') + 1)) {
+                    $named = true;
+                    $own = $own || isset($built[$name]);
+                }
+            }
+            if ($intent !== '' && $named && !$own) {
+                $kept[] = $step;
+            }
+        }
+        return $kept;
     }
 
     /**
