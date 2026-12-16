@@ -555,7 +555,7 @@ final class scaffold_course_content_skill_test extends advanced_testcase {
         $this->assertTrue($replace['finalquiz'], 'the final quiz of the replaced run comes along');
         $this->assertSame(5, $replace['quizquestions']);
         $rows = array_column((array)$skill->describe_proposed_action($replace)['rows'], 'value', 'label');
-        $this->assertSame('yes (graded)', $rows['Final quiz'], 'and the card shows it');
+        $this->assertSame('yes (graded), 5 questions', $rows['Final quiz'], 'and the card shows it with its questions');
 
         // Thread 13282: the correction arrived as topic and 'replace' alone. Nothing is taken over then; the skill
         // asks for the structure, as it does for every command that names none.

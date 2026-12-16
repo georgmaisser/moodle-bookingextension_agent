@@ -114,6 +114,25 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
     }
 
     /**
+     * The value of a quiz row on the card: the kind of quiz and how many questions each one gets.
+     *
+     * The count is part of the command (quizquestions). A card without it reads as if the number the user named were
+     * lost: users discarded a card that was right and repeated "I want 5 questions", and the same card came back
+     * (threads 19174 and 19175, 16.12.2026).
+     *
+     * @param string $key The string of the row without a count.
+     * @param int $questions Questions per quiz, 0 when the input carries none.
+     * @param string $lang Reply language.
+     * @return string
+     */
+    private static function quiz_row_value(string $key, int $questions, string $lang): string {
+        if ($questions < 1) {
+            return preview_support::str($key, $lang);
+        }
+        return preview_support::str($key . ($questions === 1 ? 'question' : 'questions'), $lang, $questions);
+    }
+
+    /**
      * Structure preview (tier-3 confirmation): the deterministic anatomy, not generated text.
      *
      * @param array $input Prepared input.
@@ -132,15 +151,16 @@ class scaffold_course_content_skill extends core_skill_base implements skill_tri
             preview_support::str('previewlabel_structure', $lang),
             preview_support::str('previewvalue_scaffoldstructure', $lang, $chapters)
         );
+        $questions = (int)($input['quizquestions'] ?? 0);
         preview_support::push(
             $rows,
             preview_support::str('previewlabel_practicequizzes', $lang),
-            empty($input['practicequizzes']) ? $no : preview_support::str('previewvalue_perchapter', $lang)
+            empty($input['practicequizzes']) ? $no : self::quiz_row_value('previewvalue_perchapter', $questions, $lang)
         );
         preview_support::push(
             $rows,
             preview_support::str('previewlabel_finalquiz', $lang),
-            empty($input['finalquiz']) ? $no : preview_support::str('previewvalue_graded', $lang)
+            empty($input['finalquiz']) ? $no : self::quiz_row_value('previewvalue_graded', $questions, $lang)
         );
         if (\bookingextension_agent\local\wizard\services\llm\llm_call_service::content_model_enabled()) {
             preview_support::push(

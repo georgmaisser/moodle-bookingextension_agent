@@ -336,6 +336,33 @@ final class card_statement_from_command_test extends advanced_testcase {
         $this->assertSame(get_string('no'), $rows[get_string('previewlabel_practicequizzes', $component)]);
         $this->assertSame(get_string('previewvalue_graded', $component), $rows[get_string('previewlabel_finalquiz', $component)]);
 
+        // The number of questions the command carries stands on the card (threads 19174 and 19175, 16.12.2026: the
+        // card said "Final quiz: yes (graded)", the user read the five questions as lost and discarded it 13 times).
+        $five = (new scaffold_course_content_skill())->describe_proposed_action([
+            'coursefullname' => 'Das antike Rom', 'topic' => 'Rom', 'chapters' => 3, 'practicequizzes' => true,
+            'finalquiz' => true, 'quizquestions' => 5,
+        ]);
+        $rows = array_column($five['rows'], 'value', 'label');
+        $this->assertSame(
+            get_string('previewvalue_gradedquestions', $component, 5),
+            $rows[get_string('previewlabel_finalquiz', $component)]
+        );
+        $this->assertSame(
+            get_string('previewvalue_perchapterquestions', $component, 5),
+            $rows[get_string('previewlabel_practicequizzes', $component)]
+        );
+        $this->assertStringContainsString('5', $rows[get_string('previewlabel_finalquiz', $component)]);
+        $one = (new scaffold_course_content_skill())->describe_proposed_action([
+            'coursefullname' => 'Das antike Rom', 'topic' => 'Rom', 'chapters' => 3, 'practicequizzes' => false,
+            'finalquiz' => true, 'quizquestions' => 1,
+        ]);
+        $rows = array_column($one['rows'], 'value', 'label');
+        $this->assertSame(
+            get_string('previewvalue_gradedquestion', $component),
+            $rows[get_string('previewlabel_finalquiz', $component)]
+        );
+        $this->assertSame(get_string('no'), $rows[get_string('previewlabel_practicequizzes', $component)]);
+
         $image = (new set_course_image_skill())->describe_proposed_action([
             'coursefullname' => 'Die Seidenstraße', 'imagetitle' => 'Karawane', 'imageshows' => 'Kamele in der Wüste',
             'imagecredit' => 'A. Photographer, CC BY 4.0', 'replacesimage' => true,
@@ -359,8 +386,9 @@ final class card_statement_from_command_test extends advanced_testcase {
             'previewlabel_image', 'previewlabel_imagecredit', 'previewlabel_imageshows', 'previewlabel_practicequizzes',
             'previewlabel_shortname', 'previewlabel_structure', 'previewlabel_topic', 'previewsummary_scaffoldcourse',
             'previewsummary_setcourseimage', 'previewtitle_createcourse', 'previewtitle_scaffoldcourse',
-            'previewtitle_setcourseimage', 'previewvalue_graded', 'previewvalue_isreplaced', 'previewvalue_perchapter',
-            'previewvalue_scaffoldstructure',
+            'previewtitle_setcourseimage', 'previewvalue_graded', 'previewvalue_gradedquestion',
+            'previewvalue_gradedquestions', 'previewvalue_isreplaced', 'previewvalue_perchapter',
+            'previewvalue_perchapterquestion', 'previewvalue_perchapterquestions', 'previewvalue_scaffoldstructure',
         ];
         $root = dirname(__DIR__) . '/lang/';
         // Read from the files: the test site has no German language pack, the string manager would answer in English.
