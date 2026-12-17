@@ -109,6 +109,31 @@ final class runtime_context_block_builder_test extends advanced_testcase {
     }
 
     /**
+     * A user context is named by its kind. Its Moodle name is a person's full name, and the clear-text identity
+     * never travels to the model: on the dashboard it stood in both planner prompts while current_user two lines
+     * further was a token (4426 stored prompts from 25.11. to 17.12.2026).
+     */
+    public function test_user_context_name_is_its_kind_not_the_persons_name(): void {
+        $this->resetAfterTest();
+        $user = $this->getDataGenerator()->create_user(['firstname' => 'Tonia', 'lastname' => 'Managerin']);
+        $ctxid = (int)context_user::instance($user->id)->id;
+
+        $store = new conversation_store();
+        $threadid = (int)$store->get_or_create_thread((int)$user->id, $ctxid)->id;
+
+        foreach ([orchestrator::PHASE_SELECTION, orchestrator::PHASE_PARAMETER_CONSTRUCTION] as $phase) {
+            $block = $this->builder($store)->build($threadid, $ctxid, $phase);
+            $text = $block['stable'] . "\n" . $block['volatile'];
+
+            $this->assertStringNotContainsString('Managerin', $text);
+            $this->assertStringNotContainsString('Tonia', $text);
+            $this->assertMatchesRegularExpression('/^context_name: a user profile$/m', $block['volatile']);
+            $this->assertStringContainsString('context_name: "a user profile"', $text);
+            $this->assertStringContainsString('context_level: "User"', $text);
+        }
+    }
+
+    /**
      * Selection must receive the structured moodle_context (so the CONTEXT-AWARE PLANNING rule is
      * data-backed), but in the VOLATILE half so it never busts the cached skill-catalog prefix.
      */

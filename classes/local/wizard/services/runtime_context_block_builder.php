@@ -118,10 +118,11 @@ class runtime_context_block_builder {
             : false;
         // The agent is site-wide, so the context line is generic (never a booking-specific
         // "booking_name"): a booking module yields the booking instance name, any other context level
-        // its Moodle context name (course, user, system, ...).
+        // its Moodle context name (course, system, ...). A user context is named by its kind, see
+        // context_name_for_model().
         $contextname = $cm
             ? format_string($cm->name)
-            : ($blockcontext ? $blockcontext->get_context_name() : 'this context');
+            : self::context_name_for_model($blockcontext, true);
         // Minute granularity on purpose: a second-precise timestamp makes every request's
         // prompt unique and is the main breaker for upstream prompt-prefix caching.
         $nowiso = (new \DateTime('now', $tz))->format('Y-m-d\TH:iP');
@@ -357,7 +358,7 @@ class runtime_context_block_builder {
             // nothing to the model.
             $lines[] = '  context_id: ' . $ctx->id();
             $lines[] = '  context_level: ' . $yamlsafe($levelnames[$ctx->level()] ?? ('Other (level ' . $ctx->level() . ')'));
-            $lines[] = '  context_name: ' . $yamlsafe($blockcontext->get_context_name(false));
+            $lines[] = '  context_name: ' . $yamlsafe(self::context_name_for_model($blockcontext, false));
 
             $courseid = $ctx->courseid();
             if ($courseid !== null) {
@@ -409,6 +410,25 @@ class runtime_context_block_builder {
         $statelines[] = '- Do not select person-centric skills solely because such a token is present.';
         $statelines[] = '- In non-person parameters (course, option, search text, titles) pass the '
             . 'token through unchanged and treat it as an ordinary word.';
+    }
+
+    /**
+     * The name of the context as the model gets it. The Moodle name of a user context is a person's full name
+     * and the clear-text identity never travels to the model, so a user context is named by its kind; the
+     * requester stands in current_user as a token.
+     *
+     * @param mixed $blockcontext The context of the block, false when it does not exist.
+     * @param bool $withprefix With the level in front ("Course: ..."), as get_context_name() does it.
+     * @return string
+     */
+    private static function context_name_for_model($blockcontext, bool $withprefix): string {
+        if (!($blockcontext instanceof context)) {
+            return 'this context';
+        }
+        if ((int)$blockcontext->contextlevel === CONTEXT_USER) {
+            return 'a user profile';
+        }
+        return $blockcontext->get_context_name($withprefix);
     }
 
     /**
