@@ -323,14 +323,16 @@ class conversation_store implements agent_conversation_store {
     }
 
     /**
-     * Return all messages for a thread ordered by timecreated ASC.
+     * Return all messages for a thread ordered by timecreated ASC, messages of one second in the order they were
+     * stored. A reply sent right after a question carries the question's second; by the second alone the database
+     * may hand the reply back first, and the question then counts as the last message.
      *
      * @param int $threadid
      * @return stdClass[]
      */
     public function get_messages(int $threadid): array {
         global $DB;
-        return array_values($DB->get_records('bx_agent_ai_messages', ['threadid' => $threadid], 'timecreated ASC'));
+        return array_values($DB->get_records('bx_agent_ai_messages', ['threadid' => $threadid], 'timecreated ASC, id ASC'));
     }
 
     /**
