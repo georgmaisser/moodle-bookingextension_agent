@@ -179,6 +179,31 @@ class user_memory_service {
     }
 
     /**
+     * Delete the memories of all users that were not changed for the given number of days.
+     *
+     * Used by the retention task; a memory counts as changed when it was saved or edited (timemodified). The user
+     * saved memories on purpose, so this has its own retention setting (Wunderbyte-GmbH/Wunderbyte-GmbH#2585).
+     *
+     * @param int $days Retention in days; 0 or less keeps every memory.
+     * @return int Number of memories deleted.
+     */
+    public function purge_old(int $days): int {
+        global $DB;
+
+        if ($days <= 0) {
+            return 0;
+        }
+
+        $cutoff = time() - ($days * DAYSECS);
+        $count = $DB->count_records_select(self::TABLE, 'timemodified < :cutoff', ['cutoff' => $cutoff]);
+        if ($count > 0) {
+            $DB->delete_records_select(self::TABLE, 'timemodified < :cutoff', ['cutoff' => $cutoff]);
+        }
+
+        return $count;
+    }
+
+    /**
      * Find candidate memories matching a query (case-insensitive substring).
      *
      * Used only to propose deletions — never deletes directly.

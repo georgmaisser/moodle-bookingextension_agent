@@ -589,6 +589,19 @@ if ($adminroot->fulltree) {
         )
     );
 
+    // Retention for the memories users saved on purpose. Separate from the conversation retention, and 0 (keep)
+    // by default; the cleanup_old_user_memories_task deletes memories not changed for this many days
+    // (Wunderbyte-GmbH/Wunderbyte-GmbH#2585).
+    $aisettingspage->add(
+        new admin_setting_configtext(
+            'bookingextension_agent/memory_retention_days',
+            get_string('memory_retention_days', 'bookingextension_agent'),
+            get_string('memory_retention_days_desc', 'bookingextension_agent'),
+            '0',
+            PARAM_INT
+        )
+    );
+
     // Audit trail: fire the skill_executed / action_denied events from the executor chokepoint into
     // the standard Moodle log store (Site admin > Reports > Logs). Master switch, default on.
     $aisettingspage->add(
