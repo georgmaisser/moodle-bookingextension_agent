@@ -576,6 +576,19 @@ if ($adminroot->fulltree) {
         )
     );
 
+    // Retention for the conversations (threads with their messages, runs and pseudonym map). The
+    // cleanup_old_conversations_task deletes a conversation once its last activity is older than this; 0 keeps
+    // them forever. Mirrors core's loglifetime (storage limitation, Wunderbyte-GmbH/Wunderbyte-GmbH#2585).
+    $aisettingspage->add(
+        new admin_setting_configtext(
+            'bookingextension_agent/conversation_retention_days',
+            get_string('conversation_retention_days', 'bookingextension_agent'),
+            get_string('conversation_retention_days_desc', 'bookingextension_agent'),
+            '90',
+            PARAM_INT
+        )
+    );
+
     // Audit trail: fire the skill_executed / action_denied events from the executor chokepoint into
     // the standard Moodle log store (Site admin > Reports > Logs). Master switch, default on.
     $aisettingspage->add(

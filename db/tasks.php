@@ -66,6 +66,17 @@ $tasks = [
         'disabled'  => 0,
     ],
     [
+        // Deletes conversations whose last activity is older than conversation_retention_days (0 = keep).
+        'classname' => '\bookingextension_agent\task\cleanup_old_conversations_task',
+        'blocking'  => 0,
+        'minute'    => '55',
+        'hour'      => '3',
+        'day'       => '*',
+        'month'     => '*',
+        'dayofweek' => '*',
+        'disabled'  => 0,
+    ],
+    [
         // Incremental site-content index update (per-area cursor; prunes disabled areas).
         // Self-guards on the DB backend + provider, so it is a no-op while site search is off.
         'classname' => '\bookingextension_agent\task\rebuild_site_content_embeddings',

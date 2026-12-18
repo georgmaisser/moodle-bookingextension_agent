@@ -49,6 +49,9 @@ class conversation_store implements agent_conversation_store {
     /** Default lifetime for a confirmation (auto-confirm) allowlist entry in seconds (15 min). */
     public const CONFIRMATION_SESSION_ALLOWLIST_TTL = 900;
 
+    /** Number of conversations purge_inactive_threads() deletes per transaction. */
+    private const PURGE_BATCH_SIZE = 500;
+
     /**
      * Read-only runtime feature-flag snapshot used by orchestration consumers.
      *
@@ -228,6 +231,66 @@ class conversation_store implements agent_conversation_store {
         $DB->delete_records_select('bx_agent_ai_threads', "id $insql", $inparams);
 
         return count($threadids);
+    }
+
+    /**
+     * Delete the conversations whose last activity is older than the given number of days.
+     *
+     * A conversation is its thread row (which also holds the pseudonym map of the anonymizer and the queue), its
+     * messages and its runs; they are deleted together. The last activity is the thread's timemodified, which every
+     * message and every metadata write moves. Threads written before add_message() moved it can still carry an older
+     * timemodified than their newest message, so a thread with a message or a run inside the retention window stays.
+     *
+     * Every kind of thread counts: active and archived chat threads and MCP channel threads. The raw LLM debug log
+     * keeps its own retention (cleanup_old_llm_debug_task) and is not touched here (Wunderbyte-GmbH/Wunderbyte-GmbH#2585).
+     *
+     * @param int $days Retention in days; 0 or less keeps every conversation.
+     * @return int Number of conversations deleted.
+     */
+    public function purge_inactive_threads(int $days): int {
+        global $DB;
+
+        if ($days <= 0) {
+            return 0;
+        }
+
+        $cutoff = time() - ($days * DAYSECS);
+        $sql = "SELECT t.id
+                  FROM {bx_agent_ai_threads} t
+                 WHERE t.timemodified < :cutoff
+                   AND NOT EXISTS (
+                           SELECT 1
+                             FROM {bx_agent_ai_messages} m
+                            WHERE m.threadid = t.id
+                              AND m.timecreated >= :messagecutoff
+                       )
+                   AND NOT EXISTS (
+                           SELECT 1
+                             FROM {bx_agent_ai_runs} r
+                            WHERE r.threadid = t.id
+                              AND r.timemodified >= :runcutoff
+                       )
+              ORDER BY t.id";
+        $params = ['cutoff' => $cutoff, 'messagecutoff' => $cutoff, 'runcutoff' => $cutoff];
+
+        $deleted = 0;
+        do {
+            $threadids = array_keys($DB->get_records_sql($sql, $params, 0, self::PURGE_BATCH_SIZE));
+            if (empty($threadids)) {
+                break;
+            }
+
+            $transaction = $DB->start_delegated_transaction();
+            [$insql, $inparams] = $DB->get_in_or_equal($threadids, SQL_PARAMS_NAMED);
+            $DB->delete_records_select('bx_agent_ai_messages', "threadid $insql", $inparams);
+            $DB->delete_records_select('bx_agent_ai_runs', "threadid $insql", $inparams);
+            $DB->delete_records_select('bx_agent_ai_threads', "id $insql", $inparams);
+            $transaction->allow_commit();
+
+            $deleted += count($threadids);
+        } while (count($threadids) === self::PURGE_BATCH_SIZE);
+
+        return $deleted;
     }
 
     /**
